@@ -217,19 +217,14 @@ func resolvePackage(command string, args []string, goos string) (*types.Allowlis
 	return pkg, nil
 }
 
-// packageInvocation is what a package runner's arguments say about the code it
-// runs.
+// packageInvocation is what a package runner's arguments say about what runs.
 type packageInvocation struct {
-	// spec is the package spec.
 	spec string
-	// viaFlag reports that the spec came from npx's -p/--package or uvx's --from.
-	// The first positional is then not the package but the command to run, which
-	// is command.
+	// viaFlag means the spec came from npx -p or uvx --from, so command is the
+	// first positional.
 	viaFlag bool
 	command string
-	// identityArgs is how many leading arguments decide what runs: the runner's
-	// flags, the spec, and the command. Every later argument is passed to the
-	// server as its own.
+	// identityArgs counts the leading arguments that decide what runs.
 	identityArgs int
 }
 
@@ -241,11 +236,9 @@ func runnerInvocation(run runner, args []string) (packageInvocation, error) {
 	return uvxSpec(args)
 }
 
-// packageIdentityArgs returns how many of a stdio entry's leading arguments
-// decide what it runs: the runner's flags, the package spec, and the command
-// named after npx -p or uvx --from. It is zero for a command that is not a
-// supported runner, or whose arguments do not parse; such an entry is
-// unresolved for that reason, whatever its arguments hold.
+// packageIdentityArgs returns how many leading arguments decide what a stdio
+// entry runs, or 0 when the command isn't a supported runner or its arguments
+// don't parse.
 func packageIdentityArgs(command string, args []string, goos string) int {
 	run, err := parseRunner(command, goos)
 	if err != nil {
@@ -258,18 +251,9 @@ func packageIdentityArgs(command string, args []string, goos string) int {
 	return inv.identityArgs
 }
 
-// checkFlagCommand checks the command that npx -p/--package or uvx --from runs.
-//
-// Both runners install the package and then run the command with the package's
-// executables first on PATH, so the command can be any program at all, such as
-// `npx -p allowed-pkg node -e ...` or `uvx --from allowed-pkg python -c ...`:
-// the package identifies only what was installed, not what runs. The one command
-// accepted is the package's own name, the common form for a package whose
-// executable shares its name (`uvx --from mcp-server-fetch mcp-server-fetch`):
-// npm's unscoped name exactly, or a name that normalizes to the PyPI name. A
-// package that lacks such an executable lets the runner find the name on PATH,
-// which the hook already trusts to find the runner itself. Any other command
-// fails closed, as does the flag with no command after it.
+// checkFlagCommand requires the command that npx -p or uvx --from runs to be the
+// package's own name. Both runners run any command with the package's
+// executables first on PATH, so the package alone doesn't identify what runs.
 func checkFlagCommand(run runner, command string, pkg *types.AllowlistServerPackage) error {
 	flag := "--from"
 	if run == runnerNPX {
@@ -334,11 +318,8 @@ var npxRejectedFlags = map[string]string{
 	"--npm":                 "substitutes the package manager that resolves the spec",
 }
 
-// npxSpec parses npx arguments.
-//
-// -p/--package supplies the spec, and the first positional is then the command
-// to run (see checkFlagCommand); without it the first positional is the spec.
-// More than one -p is ambiguous about which is the server.
+// npxSpec parses npx arguments. With -p, the first positional is the command, not
+// the spec. More than one -p is ambiguous.
 func npxSpec(args []string) (packageInvocation, error) {
 	var (
 		inv        = packageInvocation{identityArgs: len(args)}
@@ -400,10 +381,7 @@ var uvxBooleanFlags = map[string]struct{}{
 	"--offline":  {},
 }
 
-// uvxPythonFlags select the interpreter, and are the only accepted uvx flags
-// that take a value. -p is --python here, NOT --package: in npx the same letter
-// selects the package. The two flag tables share no entries for exactly this
-// reason. The value must be a version request (see validPythonRequest).
+// In uvx, -p means --python, not --package as in npx.
 var uvxPythonFlags = map[string]struct{}{
 	"-p":       {},
 	"--python": {},
@@ -432,10 +410,8 @@ var uvxRejectedFlags = map[string]string{
 	"--native-tls":        "changes how packages are fetched",
 }
 
-// uvxSpec parses uvx arguments.
-//
-// With --from, the first positional is the command to run rather than the
-// package (see checkFlagCommand). Without it, the first positional is the spec.
+// uvxSpec parses uvx arguments. With --from, the first positional is the command,
+// not the spec.
 func uvxSpec(args []string) (packageInvocation, error) {
 	var (
 		inv        = packageInvocation{identityArgs: len(args)}
@@ -504,13 +480,8 @@ func uvxSpec(args []string) (packageInvocation, error) {
 	return inv, nil
 }
 
-// validPythonRequest checks the value of uvx -p/--python. uv takes a version
-// request such as "3.11", "cpython@3.12" or ">=3.10", an interpreter name it
-// looks up on PATH such as "python3.11", or a path to any interpreter. A path
-// runs an interpreter the configuration chose rather than one uv installs or
-// finds, and that interpreter can execute anything before the package does, so
-// only the characters of a version request or a bare name are accepted: no path
-// separator, drive colon, home tilde, whitespace, or ${...} reference.
+// validPythonRequest refuses an interpreter path for uvx -p, because that
+// interpreter runs before the package does.
 func validPythonRequest(flag, value string) error {
 	if value == "" || strings.HasPrefix(value, ".") || !onlyChars(value, "@.+-_!*,<>=~") {
 		return fmt.Errorf("uvx flag %s value %q is not a Python version request, so the interpreter that runs the package cannot be identified", flag, value)
@@ -570,28 +541,12 @@ func checkRegistrySpec(spec string) error {
 	return nil
 }
 
-// The version part of a spec is reported to Obot verbatim, and an allowlist
-// entry with no version admits any of them, so a version must be one that still
-// names the package. npm's version part is not only a version: "npm:other@1"
-// installs the package other under the requested name, and "file:", "github:",
-// git and tarball URLs install whatever they point at, all while the name in
-// front still reads as the allowlisted package. uv's "name @ url" direct
-// reference does the same for PyPI.
-//
-// So a version may hold only letters, digits, and the punctuation of versions,
-// ranges and tags: no colon, slash, backslash, whitespace, "@", "#", or ${...}
-// reference, which also leaves out every alias and URL form. That refuses a few
-// real ranges, such as npm's ">=1.2 <2" and "1 || 2", which need a space; a
-// refused spec is unresolved, never misidentified. Local paths without a slash
-// still pass, such as npm's "pkg@." or "pkg@x.tgz" and uv's "pkg@x" for a
-// non-PEP 440 x; docs/enforcement.md lists them as a known limitation.
+// An allowlist entry with no version matches any version, so a version must still
+// name the package. npm's "npm:other", "file:", "github:" and URL versions, and
+// uv's "name @ url", install other code under the same name. These character
+// sets rule them out, and also refuse npm ranges that need a space.
 const (
-	// npmVersionPunct covers semver (1.2.3-beta.1+build), x-ranges (1.x, *),
-	// comparators (^ ~ < > =), hyphen-free alternation (1||2), and dist-tags.
-	npmVersionPunct = ".+-_^~<>=|*"
-	// pypiVersionPunct covers PEP 440 versions (1.0.post1, 2!1.0, 1.0+local),
-	// specifiers (== >= <= ~= != < > === and the * of a prefix match), and
-	// comma-separated specifier lists.
+	npmVersionPunct  = ".+-_^~<>=|*"
 	pypiVersionPunct = ".+-_!*,<>=~"
 )
 

@@ -73,13 +73,8 @@ func TestClaudeCodePluginManifestServers(t *testing.T) {
 	}
 }
 
-// TestClaudeCodePluginVarReferences covers the references Claude Code expands in
-// a plugin's servers beyond ${CLAUDE_PLUGIN_ROOT}: ${CLAUDE_PROJECT_DIR},
-// ${CLAUDE_PLUGIN_DATA}, ${user_config.*}, and the general ${VAR} pass that runs
-// over the result. The hook substitutes only the plugin root, so any other
-// reference in a part that decides identity leaves the server unresolved, and so
-// does a plugin root whose own path holds one, since Claude Code's general pass
-// expands that too.
+// TestClaudeCodePluginVarReferences covers references in plugin servers. The hook
+// substitutes only ${CLAUDE_PLUGIN_ROOT}.
 func TestClaudeCodePluginVarReferences(t *testing.T) {
 	f := newFixture(t, "darwin")
 	project := f.path("proj")
@@ -100,8 +95,7 @@ func TestClaudeCodePluginVarReferences(t *testing.T) {
 	}
 	assertPackage(t, Resolve(f.Env, pluginReq("kit", "token", project)), "npm", "@acme/srv", "1.2.3")
 
-	// A plugin root whose path holds a reference: Claude Code substitutes the root
-	// first and then expands the result.
+	// Claude Code expands references in the substituted plugin root too.
 	odd := f.mkdir(f.path("plugins", "${X}"))
 	f.write(filepath.Join(odd, ".mcp.json"), `{"mcpServers":{"srv":{"type":"http","url":"https://allowed.example.com${CLAUDE_PLUGIN_ROOT}"}}}`)
 	f.pluginRegistry(f.homePath(".claude"), `{"version":2,"plugins":{"odd@mkt":[`+

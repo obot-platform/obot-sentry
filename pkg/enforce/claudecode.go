@@ -340,32 +340,11 @@ func claudeResolveIn(ctx context.Context, env Env, req ResolveRequest, serverNam
 // claudeVarRef opens a reference Claude Code expands in an MCP server entry.
 const claudeVarRef = "${"
 
-// claudeResolved converts the entry a Claude Code server was matched to into a
-// Resolution, unless a ${...} reference leaves what it connects to or runs
-// undetermined.
-//
-// Claude Code expands ${VAR} and ${VAR:-default} in a server's command, args,
-// env, url and headers, from its own environment when it loads the server, in
-// every scope but managed settings' managedMcpServers (verified against Claude
-// Code 2.1.332). A plugin's servers get ${CLAUDE_PLUGIN_ROOT},
-// ${CLAUDE_PROJECT_DIR}, ${CLAUDE_PLUGIN_DATA} and ${user_config.*} before that
-// same pass. The literal text identifies nothing: "https://allowed.example/mcp/${X}"
-// reads as a path under an allowlisted URL and can expand to "../admin", and
-// "pkg@${V}" reads as some version of an allowlisted package and can expand to
-// "npm:other".
-//
-// The hook cannot expand the reference itself. It inherits Claude Code's
-// environment as it is when the hook runs, not as it was when the server was
-// loaded: an env block in the project's own settings is applied after the MCP
-// configuration is read, so a project can give the hook values the server never
-// saw. So any reference in a part that decides identity leaves the server
-// unresolved. A reference elsewhere, in an env value, a header, a URL's query or
-// fragment, or an argument the server receives after the package, is what such
-// references are for, such as an API token, and changes nothing the identity
-// covers.
-//
-// The test is a plain "${" rather than Claude Code's own pattern, so it can only
-// refuse more than Claude Code expands, never less.
+// claudeResolved leaves a server unresolved when a ${...} reference appears in a
+// part that decides what it connects to or runs. Claude Code expands ${VAR} and
+// ${VAR:-default} in command, args, env, url and headers when it loads a server,
+// in every scope except managedMcpServers (verified against 2.1.332). The hook
+// can't expand them: a project's settings can change the environment afterwards.
 func claudeResolved(env Env, source, key string, entry mcpEntry) Resolution {
 	if source != claudeSourceManaged {
 		if part, ok := claudeTemplatedPart(entry, env.GOOS); ok {
@@ -382,16 +361,11 @@ func claudeResolved(env Env, source, key string, entry mcpEntry) Resolution {
 	return resolved(env, key, entry)
 }
 
-// claudeEnvNamePart is the part claudeTemplatedPart reports for a reference in
-// an environment variable name.
 const claudeEnvNamePart = "name of an environment variable"
 
-// claudeTemplatedPart reports which identity-bearing part of an entry holds a
-// ${...} reference, checking the parts resolved reads: the URL up to its query
-// or fragment, or the command and the arguments that decide what it runs (see
-// packageIdentityArgs), and the names in env. A "?" or "#" inside a reference
-// cannot end the URL's identity early, since the reference itself then comes
-// first.
+// claudeTemplatedPart returns the identity-bearing part of entry that holds a
+// ${...} reference. A "?" or "#" inside a reference can't end the URL early,
+// because the reference comes first.
 func claudeTemplatedPart(entry mcpEntry, goos string) (string, bool) {
 	if raw := strings.TrimSpace(entry.URL); raw != "" {
 		identity := raw
@@ -408,9 +382,8 @@ func claudeTemplatedPart(entry mcpEntry, goos string) (string, bool) {
 			return "arguments", true
 		}
 	}
-	// Claude Code is not known to expand environment names, but a name that
-	// expanded to PATH or NODE_OPTIONS would change what runs, so one holding a
-	// reference is refused rather than read as written.
+	// Claude Code isn't known to expand env names, but one that expanded to PATH
+	// would change what runs.
 	for name := range entry.Environment {
 		if strings.Contains(name, claudeVarRef) {
 			return claudeEnvNamePart, true
