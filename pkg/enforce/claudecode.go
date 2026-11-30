@@ -172,7 +172,7 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 		return unresolved(serverName,
 			"Claude Code did not report which configuration the MCP server came from (the hook payload has no mcp_server); update Claude Code")
 	}
-	if builtin, ok := claudeBuiltinSources[serverName]; ok && source == builtin {
+	if slices.Contains(claudeBuiltinSources[serverName], source) {
 		return Resolution{ServerName: serverName}
 	}
 	configDir, ok := env.claudeConfigDir()
@@ -305,22 +305,22 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 }
 
 // claudeBuiltinSources maps each of Claude Code's built-in MCP servers, by its
-// exact name, to the one source it reports. computer-use and claude-in-chrome are
-// registered as stdio servers in the dynamic scope; the desktop host supplies
-// Claude Preview, Claude Browser, Claude in Chrome and workspace as SDK servers.
-// Claude Code refuses these names for every server that is not an SDK server.
-// Any Agent SDK app can register an SDK server under one of the SDK built-ins'
-// names, and the hook cannot tell it apart from the desktop host.
+// exact name, to the sources it is reported from. Claude Code registers
+// computer-use and claude-in-chrome in the dynamic scope. The Claude desktop app
+// (checked in 7.37095.0) registers claude-in-chrome, computer-use, Claude
+// Browser and workspace as SDK servers; Claude Preview is an earlier name for
+// Claude Browser. Claude Code refuses these names for every server that is not
+// an SDK server, but any Agent SDK app can register an SDK server under them,
+// and the hook cannot tell it apart from the desktop app.
 //
-// The names are builtinAgentMCPServers' Claude Code entries. Obot matches
-// built-in names after removing everything but letters and digits.
-var claudeBuiltinSources = map[string]string{
-	"computer-use":     "dynamic",
-	"claude-in-chrome": "dynamic",
-	"Claude Preview":   "sdk",
-	"Claude Browser":   "sdk",
-	"Claude in Chrome": "sdk",
-	"workspace":        "sdk",
+// The names are builtinAgentMCPServers' Claude Code entries, which must agree
+// with obot.
+var claudeBuiltinSources = map[string][]string{
+	"computer-use":     {"dynamic", "sdk"},
+	"claude-in-chrome": {"dynamic", "sdk"},
+	"Claude Browser":   {"sdk"},
+	"Claude Preview":   {"sdk"},
+	"workspace":        {"sdk"},
 }
 
 // claudeResolveIn resolves the server in one source's scopes.

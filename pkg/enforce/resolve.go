@@ -251,11 +251,10 @@ func enforcementURL(raw string) (string, bool) {
 //
 // Claude Code is the only agent here, and it is the only one where name-based
 // matching is sound: it publishes a hardcoded list and will not let a configured
-// server take one of those names (it refuses any whose tool namespace matches
-// one, verified against Claude Code 2.1.311), so a built-in name can never also
-// be a configuration key. resolveClaudeCode checks it before reading anything,
-// by exact name and the one source each built-in reports (see
-// claudeBuiltinSources).
+// server take one of those names unless it is an SDK server (verified against
+// Claude Code 2.1.332), so a built-in name can never also be a configuration key.
+// resolveClaudeCode checks it before reading anything, by exact name and the
+// sources each built-in is reported from (see claudeBuiltinSources).
 //
 // Codex's built-ins are not here, because Codex does let a configured server
 // take a built-in name, and Codex Desktop itself configures node_repl. They are
@@ -270,7 +269,6 @@ var builtinAgentMCPServers = map[localagent.Agent]map[string]struct{}{
 		"computer-use":     {},
 		"Claude Preview":   {},
 		"Claude Browser":   {},
-		"Claude in Chrome": {},
 	},
 }
 

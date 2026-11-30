@@ -127,26 +127,28 @@ func TestClaudeCodeConnector(t *testing.T) {
 // TestClaudeCodeBuiltinServerIsReportedByName covers Claude Code's built-in MCP
 // servers, reported by name for the built-in toggle. Each is matched by its exact
 // name and the one source it reports: computer-use and claude-in-chrome are
-// dynamic-scope stdio servers, and the desktop host supplies the others as SDK
+// dynamic-scope stdio servers, and the desktop app supplies its built-ins as SDK
 // servers.
 func TestClaudeCodeBuiltinServerIsReportedByName(t *testing.T) {
 	f := newFixture(t, "darwin")
-	for name, source := range claudeBuiltinSources {
-		res := Resolve(f.Env, claudeCodeReq(source, name, f.path("proj")))
-		if res.Unresolved || res.ServerName != name || res.Identity != emptyIdentity {
-			t.Errorf("%s from %s: ServerName = %q, Identity = %+v (unresolved=%v, %s), want the built-in by name",
-				name, source, res.ServerName, res.Identity, res.Unresolved, res.Reason)
+	for name, sources := range claudeBuiltinSources {
+		for _, source := range sources {
+			res := Resolve(f.Env, claudeCodeReq(source, name, f.path("proj")))
+			if res.Unresolved || res.ServerName != name || res.Identity != emptyIdentity {
+				t.Errorf("%s from %s: ServerName = %q, Identity = %+v (unresolved=%v, %s), want the built-in by name",
+					name, source, res.ServerName, res.Identity, res.Unresolved, res.Reason)
+			}
 		}
 	}
 
 	// From another source, or spelled another way, the name is not the built-in.
 	for _, tc := range []struct{ source, name, reason string }{
-		{"sdk", "computer-use", "the SDK host"},
+		{"agent", "computer-use", "an agent definition"},
 		{"dynamic", "Claude Preview", "--mcp-config"},
 		{"agent", "workspace", "an agent definition"},
 		{"sdk", "Claude_Browser", "the SDK host"},
-		{"dynamic", "Claude in Chrome", "--mcp-config"},
-		{"sdk", "claude in chrome", "the SDK host"},
+		{"sdk", "Claude in Chrome", "the SDK host"},
+		{"sdk", "claude_in_chrome", "the SDK host"},
 		{"newscope", "Claude Preview", "does not recognize"},
 	} {
 		assertUnresolved(t, Resolve(f.Env, claudeCodeReq(tc.source, tc.name, f.path("proj"))), tc.reason)
