@@ -85,9 +85,11 @@ Claude Code ranks its managed settings sources in this order:
 3. The MDM policy: the `com.anthropic.claudecode` preference domain on macOS, or `HKLM\SOFTWARE\Policies\ClaudeCode` on Windows
 4. The managed settings file that `hook-install` writes, and its `managed-settings.d` folder
 
-The Windows order comes from reading Claude Code's code. We have not tested it on Windows.
+On Windows, Claude Code also reads `HKCU\SOFTWARE\Policies\ClaudeCode`, which users can write without admin rights. It ranks below the managed settings file and cannot override the file's settings.
 
 By default, Claude Code uses only the highest source that contains a setting other than `managedSourcesBehavior`. If that source is not the managed settings file, Claude Code ignores the file. The hooks and every other setting `hook-install` writes then have no effect. `hook-install` does not detect this and still reports success.
+
+To see which sources a device has, start Claude Code with `--debug-file <path>`. The log lists the keys it found in the MDM policy (`MDM settings found`) and says whether it loaded server-managed settings (`Remote settings`). Claude Code caches a user's server-managed settings in `remote-settings.json` in the user's Claude configuration folder.
 
 If you deploy any higher source, set `"managedSourcesBehavior": "merge"` in the highest source that contains other settings. Claude Code then merges every source. A higher source cannot set `disableSideloadFlags` back to false or remove the `skills-dir` entry that `hook-install` adds to `blockedMarketplaces`. It can still turn the hooks off with `"disableAllHooks": true`, so do not set that in any managed source. The hook still reads only the file, so it blocks calls to servers that only a higher source delivers.
 
