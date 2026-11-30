@@ -157,7 +157,7 @@ const (
 // read.
 var claudeUnreadableSources = map[string]string{
 	"dynamic": "--mcp-config or the SDK's server list",
-	"sdk":     "an Agent SDK host (any app on the device can be one and use any server name, so the Claude desktop app's servers cannot be verified either)",
+	"sdk":     "an Agent SDK host, which any app on the device can be, so its servers, the Claude desktop app's included, cannot be verified",
 	"agent":   "an agent definition",
 }
 
@@ -310,9 +310,13 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 // Code refuses these names from every configuration file and --mcp-config unless
 // the entry is an SDK server, and a stdio server registered under one of them
 // over the control protocol gets Claude Code's own built-in instead, so under
-// the dynamic source the name is the built-in. From any other source it is
-// resolved as reported. (Verified against Claude Code 2.1.332, which reported
-// claude-in-chrome as dynamic in a captured payload.)
+// the dynamic source the name is the built-in. An SDK entry that takes one of
+// these names, from --mcp-config or an SDK host, reports source sdk, never
+// dynamic: Claude Code reports sdk for every SDK-type server outside the project
+// scope. From any other source the name is resolved as reported. (Verified
+// against Claude Code 2.1.332: a captured payload reported claude-in-chrome as
+// dynamic, an SDK server registered as computer-use reported sdk, and a stdio
+// claude-in-chrome set over the control protocol ran Claude Code's own server.)
 //
 // The Claude desktop app's servers (Claude Preview, Claude Browser, workspace,
 // Claude in Chrome) are deliberately absent. The desktop app registers them as

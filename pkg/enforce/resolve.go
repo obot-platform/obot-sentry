@@ -253,9 +253,9 @@ func enforcementURL(raw string) (string, bool) {
 // matching is sound: it publishes a hardcoded list and will not let a configured
 // server take one of those names (it refuses any whose tool namespace matches
 // one, verified against Claude Code 2.1.311), so a built-in name can never also
-// be a configuration key. resolveClaudeCode checks it before reading anything,
-// by exact name and the one source each built-in reports (see
-// claudeBuiltinSources). The Claude desktop app's built-ins are not here: they
+// be a configuration key. resolveClaudeCode checks claudeBuiltinSources, which
+// holds the same names, before reading anything, by exact name and the one source
+// each built-in reports. The Claude desktop app's built-ins are not here: they
 // arrive as SDK servers, which any Agent SDK app can register under the same
 // names (see claudeBuiltinSources).
 //
