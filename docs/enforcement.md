@@ -78,7 +78,7 @@ If `~/.claude/.config.json` exists, Claude Code reads `user` and `local` servers
 The hook leaves these servers unresolved, so their calls are blocked:
 
 - Servers from `--mcp-config`, the Agent SDK, or an agent definition, whose sources are `dynamic`, `sdk`, and `agent`. Claude Code's own built-in servers, `computer-use` and `claude-in-chrome`, are the exception and are reported by name.
-- The Claude desktop app's servers, such as `Claude Preview`, `Claude Browser`, `workspace` and `Claude in Chrome`. The desktop app registers them through the Agent SDK, and any other Agent SDK app can register a server under the same name with the same `sdk` source, so the hook cannot tell them apart. Allowing built-in agent MCP servers in Obot does not allow them.
+- The Claude desktop app's servers, such as `Claude Preview`, `Claude Browser`, `workspace` and `Claude in Chrome`. The desktop app registers them through the Agent SDK, and any other Agent SDK app can register a server under the same name with the same `sdk` source, so the hook cannot tell them apart. Obot's setting that allows built-in agent MCP servers does not allow them. It covers only `computer-use` and `claude-in-chrome`.
 - Every MCP call from a Claude Code release before 2.1.274, which is the first to send `mcp_server`.
 - `local` and `project` servers when the hook runs without `CLAUDE_PROJECT_DIR`.
 - A server whose file Claude Code may have loaded but the hook cannot decode, such as a file nested more than 10000 levels deep or a `.mcp.json` that is not an object. The hook does not let another file answer for it.
