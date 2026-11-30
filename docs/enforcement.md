@@ -22,9 +22,9 @@ The hook refuses flags that change which code runs, because the package name wou
 
 With `npx -p` or `uvx --from`, the first argument after the flags is the command that runs, and it can be any program. The hook accepts only the package's own name there: the npm name without its scope, or a name that normalizes to the PyPI name, as in `uvx --from mcp-server-fetch mcp-server-fetch`. Any other command is unidentified.
 
-`uvx -p` and `--python` must be a version request, such as `3.11`, `cpython@3.12`, or `python3.11`. A path to an interpreter is unidentified.
+`uvx -p` and `--python` must be a version request or an interpreter name, such as `3.11`, `cpython@3.12`, or `python3.11`. A path to an interpreter is unidentified. A name can still find a local file; the known limitation below covers it.
 
-A version must be a version, a range, or a tag, such as `1.2.3`, `^1.2`, `1.x`, `latest`, or `>=1,<2`. A version that names other code by an alias or URL is unidentified. Examples are an npm alias such as `pkg@npm:other`, `file:`, `github:`, and git or tarball URLs. Some versions that name local files are not detected; see the known limitation below. A range that needs a space, such as `>=1.2 <2` or `1 || 2`, is also unidentified. Write it without the spaces, such as `1||2`, or pin a version.
+A version must be a version, a range, or a tag, such as `1.2.3`, `^1.2`, `1.x`, `latest`, or `>=1,<2`. A version that names other code by an alias or URL is unidentified. Examples are an npm alias such as `pkg@npm:other`, `file:`, `github:`, and git or tarball URLs. The hook does not detect some versions that name local files. The known limitation below lists them. A range that needs a space, such as `>=1.2 <2` or `1 || 2`, is also unidentified. Write it without the spaces, such as `1||2`, or pin a version.
 
 Environment variables follow the same rule. An MCP entry is unidentified when its `env` redirects the runner or the package source, or injects code. Examples are `PATH`, `NODE_OPTIONS`, `NPM_CONFIG_*`, `COREPACK_*`, `UV_*`, `PYTHONPATH`, and dynamic-loader variables. The hook accepts variables that the server only reads as input, such as `GITHUB_TOKEN`, and never sends their values to Obot. The hook also refuses identity-changing variables in its own environment. It accepts an ordinary inherited `PATH`, including one that finds `npx` or `uvx` under Homebrew or another per-user install.
 
@@ -46,7 +46,7 @@ Some package specs name local code without a URL, and the hook reports them as t
 
 Version managers such as asdf, mise, or Volta, and Corepack, add another path. When `npx` or `uvx` on `PATH` is one of their shims, project files such as `.tool-versions` or the `packageManager` field of `package.json` choose which runtime or runner runs. On Windows, commands may also run an executable from the start folder before `PATH`. That case has not been tested.
 
-`uvx` 0.13.10 does not read project configuration, so the `node_modules`, `package.json` and `.npmrc` cases do not apply to it. The `pkg@x`, `-p`, version-manager and Windows cases do. To avoid these cases, start servers from a folder outside any JavaScript project, or allow them by URL.
+`uvx` 0.13.10 does not read project configuration, so the `node_modules`, `bin`, and `.npmrc` cases do not apply to it. The `pkg@x`, `-p`, version-manager, and Windows cases do. Starting servers from a folder outside any JavaScript project avoids the `node_modules`, `bin`, and `.npmrc` cases. Allowing a server by URL avoids all of them.
 
 Package names are normalized the way each registry does it, both on the device and when an allowlist entry is saved. PyPI names follow PEP 503, so `Mcp_Server.Git` becomes `mcp-server-git`. npm names are lowercased with the scope kept, so `@Scope/Pkg` becomes `@scope/pkg`. Versions are reported as written. An allowlist entry with no version matches every version.
 
@@ -80,6 +80,7 @@ The hook therefore reports a Claude Code server as unidentified when a reference
 - the URL, up to any `?` query or `#` fragment
 - the command
 - for `npx` and `uvx`, the arguments up to and including the package and the command after `-p` or `--from`
+- for a stdio server, the name of an `env` variable, since a name like `${X:-PATH}` could become `PATH`
 
 A reference elsewhere is fine. That includes an `env` value, a header, a URL's query, or an argument after the package, such as `--token ${GITHUB_TOKEN}`.
 

@@ -369,6 +369,11 @@ const claudeVarRef = "${"
 func claudeResolved(env Env, source, key string, entry mcpEntry) Resolution {
 	if source != claudeSourceManaged {
 		if part, ok := claudeTemplatedPart(entry, env.GOOS); ok {
+			if part == claudeEnvNamePart {
+				return unresolved(key, fmt.Sprintf(
+					"an environment variable name of MCP server %q contains a ${...} reference, which could expand to a variable such as PATH; write the name out in full",
+					key))
+			}
 			return unresolved(key, fmt.Sprintf(
 				"the %s of MCP server %q contains a ${...} reference, which Claude Code expands from its own environment when it loads the server, so what the server connects to or runs cannot be determined; write the value out in full",
 				part, key))
@@ -377,10 +382,14 @@ func claudeResolved(env Env, source, key string, entry mcpEntry) Resolution {
 	return resolved(env, key, entry)
 }
 
+// claudeEnvNamePart is the part claudeTemplatedPart reports for a reference in
+// an environment variable name.
+const claudeEnvNamePart = "name of an environment variable"
+
 // claudeTemplatedPart reports which identity-bearing part of an entry holds a
 // ${...} reference, checking the parts resolved reads: the URL up to its query
 // or fragment, or the command and the arguments that decide what it runs (see
-// packageIdentityArgs). A "?" or "#" inside a reference cannot end the URL's
+// packageIdentityArgs), and the names in env. A "?" or "#" inside a reference cannot end the URL's
 // identity early, since the reference itself then comes first.
 func claudeTemplatedPart(entry mcpEntry, goos string) (string, bool) {
 	if raw := strings.TrimSpace(entry.URL); raw != "" {
@@ -403,7 +412,7 @@ func claudeTemplatedPart(entry mcpEntry, goos string) (string, bool) {
 	// reference is refused rather than read as written.
 	for name := range entry.Environment {
 		if strings.Contains(name, claudeVarRef) {
-			return "environment variable names", true
+			return claudeEnvNamePart, true
 		}
 	}
 	return "", false

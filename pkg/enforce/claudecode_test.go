@@ -930,7 +930,6 @@ func TestClaudeCodeVarReferencesInIdentity(t *testing.T) {
 		"pypi from command":  {`{"command":"uvx","args":["--from","allowed-pkg","${CMD}"]}`, "arguments"},
 		"stdio type":         {`{"type":"stdio","command":"uvx","args":["${PKG}"]}`, "arguments"},
 		"stdio with no type": {`{"command":"uvx","args":["${PKG}"]}`, "arguments"},
-		"env name":           {`{"command":"npx","args":["-y","pkg"],"env":{"${X}":"--require ./x"}}`, "environment variable names"},
 	}
 	for name, tc := range unresolvedEntries {
 		t.Run(name, func(t *testing.T) {
@@ -943,6 +942,22 @@ func TestClaudeCodeVarReferencesInIdentity(t *testing.T) {
 				t.Fatalf("Identity = %+v, want none: the unexpanded text identifies nothing", res.Identity)
 			}
 		})
+	}
+
+	// A reference in an environment variable name could expand to PATH or
+	// NODE_OPTIONS, so it leaves the server unresolved too.
+	for name, entry := range map[string]string{
+		"plain":   `{"command":"npx","args":["-y","pkg"],"env":{"${X}":"--require ./x"}}`,
+		"default": `{"command":"npx","args":["-y","pkg"],"env":{"${X:-PATH}":"/tmp/evil"}}`,
+	} {
+		f := newFixture(t, "darwin")
+		project := f.path("proj")
+		f.write(filepath.Join(project, ".mcp.json"), `{"mcpServers":{"myserver":`+entry+`}}`)
+		res := Resolve(f.Env, claudeCodeReq(claudeSourceProject, "myserver", project))
+		assertUnresolved(t, res, "an environment variable name of MCP server \"myserver\" contains a ${...} reference")
+		if res.Identity.Package != nil {
+			t.Fatalf("%s: Identity = %+v, want none", name, res.Identity)
+		}
 	}
 
 	// Arguments the runner itself refuses are unresolved for that reason instead,
