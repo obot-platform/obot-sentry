@@ -157,7 +157,7 @@ const (
 // read.
 var claudeUnreadableSources = map[string]string{
 	"dynamic": "--mcp-config or the SDK's server list",
-	"sdk":     "the SDK host that registered it",
+	"sdk":     "an Agent SDK host (any app on the device can be one and use any server name, so the Claude desktop app's servers cannot be verified either)",
 	"agent":   "an agent definition",
 }
 
@@ -306,21 +306,28 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 
 // claudeBuiltinSources maps each of Claude Code's built-in MCP servers, by its
 // exact name, to the one source it reports. computer-use and claude-in-chrome are
-// registered as stdio servers in the dynamic scope; the desktop host supplies
-// Claude Preview, Claude Browser and workspace as SDK servers. Claude Code
-// refuses these names from configuration files and --mcp-config, so under its
-// own source a name is the built-in; from any other source it is resolved as
-// reported. An Agent SDK host can still register an SDK server under one of the
-// SDK built-ins' names, and cannot be told apart from the desktop host.
+// registered by Claude Code itself as stdio servers in the dynamic scope. Claude
+// Code refuses these names from every configuration file and --mcp-config unless
+// the entry is an SDK server, and a stdio server registered under one of them
+// over the control protocol gets Claude Code's own built-in instead, so under
+// the dynamic source the name is the built-in. From any other source it is
+// resolved as reported. (Verified against Claude Code 2.1.332, which reported
+// claude-in-chrome as dynamic in a captured payload.)
+//
+// The Claude desktop app's servers (Claude Preview, Claude Browser, workspace,
+// Claude in Chrome) are deliberately absent. The desktop app registers them as
+// SDK servers, and so can any Agent SDK app on the device, under the same names
+// and with the same reported source: Claude Code applies no reserved-name check
+// to SDK servers, disableSideloadFlags exempts them, and nothing in the payload
+// or the hook's environment tells the desktop app from another host
+// (CLAUDE_CODE_ENTRYPOINT is set by the caller). They are left unresolved with
+// the rest of the sdk source.
 //
 // The names are builtinAgentMCPServers' Claude Code entries, which must agree
 // with obot.
 var claudeBuiltinSources = map[string]string{
 	"computer-use":     "dynamic",
 	"claude-in-chrome": "dynamic",
-	"Claude Preview":   "sdk",
-	"Claude Browser":   "sdk",
-	"workspace":        "sdk",
 }
 
 // claudeResolveIn resolves the server in one source's scopes.

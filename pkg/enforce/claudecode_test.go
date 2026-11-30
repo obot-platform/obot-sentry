@@ -85,7 +85,7 @@ func TestClaudeCodeUnreadableSources(t *testing.T) {
 	f.write(filepath.Join(project, ".mcp.json"), `{"mcpServers":{"myserver":{"type":"http","url":"https://allowed.example.com/mcp"}}}`)
 	for source, want := range map[string]string{
 		"dynamic":  "--mcp-config",
-		"sdk":      "the SDK host",
+		"sdk":      "an Agent SDK host",
 		"agent":    "an agent definition",
 		"newscope": `a source the hook does not recognize ("newscope")`,
 	} {
@@ -127,8 +127,7 @@ func TestClaudeCodeConnector(t *testing.T) {
 // TestClaudeCodeBuiltinServerIsReportedByName covers Claude Code's built-in MCP
 // servers, reported by name for the built-in toggle. Each is matched by its exact
 // name and the one source it reports: computer-use and claude-in-chrome are
-// dynamic-scope stdio servers, and the desktop host supplies Claude Preview,
-// Claude Browser and workspace as SDK servers.
+// dynamic-scope stdio servers.
 func TestClaudeCodeBuiltinServerIsReportedByName(t *testing.T) {
 	f := newFixture(t, "darwin")
 	for name, source := range claudeBuiltinSources {
@@ -141,13 +140,19 @@ func TestClaudeCodeBuiltinServerIsReportedByName(t *testing.T) {
 
 	// From another source, or spelled another way, the name is not the built-in.
 	for _, tc := range []struct{ source, name, reason string }{
-		{"sdk", "computer-use", "the SDK host"},
+		{"sdk", "computer-use", "an Agent SDK host"},
 		{"dynamic", "Claude Preview", "--mcp-config"},
 		{"agent", "workspace", "an agent definition"},
-		{"sdk", "Claude_Browser", "the SDK host"},
+		{"sdk", "Claude_Browser", "an Agent SDK host"},
 		{"newscope", "Claude Preview", "does not recognize"},
 	} {
 		assertUnresolved(t, Resolve(f.Env, claudeCodeReq(tc.source, tc.name, f.path("proj"))), tc.reason)
+	}
+
+	// The desktop app's servers arrive as SDK servers, which any Agent SDK app can
+	// register under the same names, so they are not built-ins.
+	for _, name := range []string{"Claude Preview", "Claude Browser", "workspace", "Claude in Chrome"} {
+		assertUnresolved(t, Resolve(f.Env, claudeCodeReq("sdk", name, f.path("proj"))), "cannot be verified")
 	}
 	f.write(f.homePath(".claude.json"), `{"mcpServers":{"Claude Preview":{"type":"http","url":"https://user.example.com/mcp"}}}`)
 	assertURL(t, Resolve(f.Env, claudeCodeReq(claudeSourceUser, "Claude Preview", f.path("proj"))), "https://user.example.com/mcp")

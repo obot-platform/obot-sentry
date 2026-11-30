@@ -30,7 +30,7 @@ func TestResolutionString(t *testing.T) {
 		},
 		{"connector", Resolution{Identity: types.EnforcementDecisionServer{Connector: "claude.ai Linear"}}, "connector claude.ai Linear"},
 		{"unresolved runner", Resolution{Identity: types.EnforcementDecisionServer{Command: "node"}}, "node"},
-		{"built-in server", Resolution{ServerName: "Claude_Preview"}, ""},
+		{"built-in server", Resolution{ServerName: "computer-use"}, ""},
 	}
 
 	for _, tc := range cases {
@@ -250,11 +250,8 @@ func TestResolveContextHonorsCancellation(t *testing.T) {
 
 func TestBuiltinNamesMatchTheNamespaceForm(t *testing.T) {
 	for _, name := range []string{
-		"Claude_Preview", // "Claude Preview", space folded
-		"Claude_Browser", // "Claude Browser", space folded
 		"claude-in-chrome",
 		"computer-use",
-		"workspace",
 	} {
 		if !isBuiltinAgentMCP(localagent.ClaudeCode, name) {
 			t.Errorf("isBuiltinAgentMCP(claude-code, %q) = false, want true", name)
@@ -262,6 +259,8 @@ func TestBuiltinNamesMatchTheNamespaceForm(t *testing.T) {
 	}
 	for _, name := range []string{
 		"", "linear", "claude", "preview", "workspaces",
+		// The desktop app's servers, which any Agent SDK app can impersonate.
+		"Claude Preview", "Claude_Preview", "Claude Browser", "Claude_Browser", "workspace", "Claude in Chrome",
 		"claude_preview",   // lowercased: Claude Code preserves case
 		"ClaudePreview",    // separator deleted: Claude Code folds, never deletes
 		"claudeinchrome",   // same
@@ -274,7 +273,7 @@ func TestBuiltinNamesMatchTheNamespaceForm(t *testing.T) {
 }
 
 func TestBuiltinNamesUseTheAgentsOwnForm(t *testing.T) {
-	for _, name := range []string{"Claude_Preview", "workspace", "computer-use"} {
+	for _, name := range []string{"claude-in-chrome", "computer-use"} {
 		if isBuiltinAgentMCP(localagent.Codex, name) {
 			t.Errorf("isBuiltinAgentMCP(codex, %q) = true, want false", name)
 		}

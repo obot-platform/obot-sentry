@@ -255,7 +255,9 @@ func enforcementURL(raw string) (string, bool) {
 // one, verified against Claude Code 2.1.311), so a built-in name can never also
 // be a configuration key. resolveClaudeCode checks it before reading anything,
 // by exact name and the one source each built-in reports (see
-// claudeBuiltinSources).
+// claudeBuiltinSources). The Claude desktop app's built-ins are not here: they
+// arrive as SDK servers, which any Agent SDK app can register under the same
+// names (see claudeBuiltinSources).
 //
 // Codex's built-ins are not here, because Codex does let a configured server
 // take a built-in name, and Codex Desktop itself configures node_repl. They are
@@ -265,11 +267,8 @@ func enforcementURL(raw string) (string, bool) {
 // codexBuiltinMCPServers.
 var builtinAgentMCPServers = map[localagent.Agent]map[string]struct{}{
 	localagent.ClaudeCode: {
-		"workspace":        {},
 		"claude-in-chrome": {},
 		"computer-use":     {},
-		"Claude Preview":   {},
-		"Claude Browser":   {},
 	},
 }
 
