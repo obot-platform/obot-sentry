@@ -76,7 +76,7 @@ An MCP server can be allowlisted by URL, by `npx` or `uvx` package, or by displa
 
 Kiro's hook file is in the user's home folder, so the user can delete it. The hook job restores it within `HookIntervalMinutes`.
 
-Kiro runs no hooks in a workspace the user has not trusted or in a window with no folder open. A folder trusted after Kiro starts runs no hooks until Kiro restarts ([kirodotdev/Kiro#11884](https://github.com/kirodotdev/Kiro/issues/11884)). The Kiro CLI runs hooks only on its v3 agent engine, `kiro-cli chat --v3` or `chat.agentEngine` set to `v3`. obot-sentry does not change the engine setting.
+Kiro runs no hooks in a workspace the user has not trusted or in a window with no folder open. A folder trusted after Kiro starts runs no hooks until Kiro restarts ([kirodotdev/Kiro#11884](https://github.com/kirodotdev/Kiro/issues/11884)). The Kiro CLI runs hooks only on its v3 agent engine. Recent CLI versions use v3 for interactive sessions by default. They use v2 for `--no-interactive` or piped sessions, when resuming a v2 session, or when the user chooses it with `--v2` or the `chat.agentEngine` setting. obot-sentry does not change the engine setting.
 
 Claude Code reads only one managed settings source by default. If the device also receives Claude Code server-managed settings or an MDM policy, Claude Code ignores the managed settings file and its hooks. The MDM policy is the `com.anthropic.claudecode` preference domain on macOS and `HKLM\SOFTWARE\Policies\ClaudeCode` on Windows. `hook-install` does not detect this and still reports success. If you deploy either source, set `managedSourcesBehavior` to `merge` in the highest-ranked one.
 
