@@ -23,12 +23,23 @@ func TestResolvePackageWorkedExamples(t *testing.T) {
 	}{
 		{"npx", []string{"-y", "@modelcontextprotocol/server-github"}, "npm", "@modelcontextprotocol/server-github", ""},
 		{"npx", []string{"-y", "linear-mcp@1.2.3"}, "npm", "linear-mcp", "1.2.3"},
-		{"npx", []string{"-p", "some-pkg", "-y", "other"}, "npm", "some-pkg", ""},
-		{"npx", []string{"--package=some-pkg", "other"}, "npm", "some-pkg", ""},
+		// -p names the package, and the command after it must be the package's own
+		// name (see TestResolvePackageFlagCommand).
+		{"npx", []string{"-p", "some-pkg", "-y", "some-pkg"}, "npm", "some-pkg", ""},
+		{"npx", []string{"--package=@scope/some-pkg@1.0.0", "some-pkg", "--port", "8080"}, "npm", "@scope/some-pkg", "1.0.0"},
 		{"npx", []string{"pkg@latest"}, "npm", "pkg", "latest"},
 		{"npx", []string{"pkg@^1.0"}, "npm", "pkg", "^1.0"},
 		{"npx", []string{"-y", "--", "pkg"}, "npm", "pkg", ""},
 		{"npx", []string{"@scope/pkg@2.0.0"}, "npm", "@scope/pkg", "2.0.0"},
+		// Versions, ranges and dist-tags in every form that needs no space.
+		{"npx", []string{"pkg@1.2.3-beta.1+build.5"}, "npm", "pkg", "1.2.3-beta.1+build.5"},
+		{"npx", []string{"pkg@1.x"}, "npm", "pkg", "1.x"},
+		{"npx", []string{"pkg@*"}, "npm", "pkg", "*"},
+		{"npx", []string{"pkg@~1.2.3"}, "npm", "pkg", "~1.2.3"},
+		{"npx", []string{"pkg@>=1.2.3"}, "npm", "pkg", ">=1.2.3"},
+		{"npx", []string{"pkg@1||2"}, "npm", "pkg", "1||2"},
+		{"npx", []string{"pkg@next"}, "npm", "pkg", "next"},
+		{"npx", []string{"pkg@release_candidate"}, "npm", "pkg", "release_candidate"},
 		// Canonicalization: the evaluator compares names as exact strings, so a
 		// case-only rewrite must not sidestep an allowlist entry.
 		{"npx", []string{"@Scope/Pkg"}, "npm", "@scope/pkg", ""},
@@ -36,21 +47,32 @@ func TestResolvePackageWorkedExamples(t *testing.T) {
 		{"uvx", []string{"mcp-server-git"}, "pypi", "mcp-server-git", ""},
 		{"uvx", []string{"awslabs.core-mcp-server@latest"}, "pypi", "awslabs-core-mcp-server", "latest"},
 		{"uvx", []string{"--from", "mcp-server-fetch", "mcp-server-fetch"}, "pypi", "mcp-server-fetch", ""},
-		{"uvx", []string{"--from", "pkg==1.4.0", "entry"}, "pypi", "pkg", "1.4.0"},
-		{"uvx", []string{"--from=pkg==1.4.0", "entry"}, "pypi", "pkg", "1.4.0"},
+		{"uvx", []string{"--from", "pkg==1.4.0", "pkg"}, "pypi", "pkg", "1.4.0"},
+		{"uvx", []string{"--from=pkg==1.4.0", "pkg", "--port", "8080"}, "pypi", "pkg", "1.4.0"},
+		// The command matches the package by its normalized name.
+		{"uvx", []string{"--from", "awslabs.core-mcp-server@latest", "awslabs.core-mcp-server"}, "pypi", "awslabs-core-mcp-server", "latest"},
+		{"uvx", []string{"--from", "Mcp_Server.Git", "mcp-server-git"}, "pypi", "mcp-server-git", ""},
 		// -p is --python for uvx, so the package is the positional, not the version.
 		{"uvx", []string{"-p", "3.11", "mcp-server-git"}, "pypi", "mcp-server-git", ""},
 		{"uvx", []string{"--python", "3.11", "mcp-server-git"}, "pypi", "mcp-server-git", ""},
 		{"uvx", []string{"--python=3.11", "mcp-server-git"}, "pypi", "mcp-server-git", ""},
+		{"uvx", []string{"-p", "cpython@3.12", "mcp-server-git"}, "pypi", "mcp-server-git", ""},
+		{"uvx", []string{"-p", "python3.11", "mcp-server-git"}, "pypi", "mcp-server-git", ""},
+		{"uvx", []string{"--python=>=3.10", "mcp-server-git"}, "pypi", "mcp-server-git", ""},
 		{"uvx", []string{"-q", "-n", "--offline", "mcp-server-git"}, "pypi", "mcp-server-git", ""},
 		{"uvx", []string{"Mcp_Server.Git"}, "pypi", "mcp-server-git", ""},
 		// Non-exact PEP 508 operators stay in the reported version verbatim.
-		{"uvx", []string{"--from", "pkg>=2", "entry"}, "pypi", "pkg", ">=2"},
-		{"uvx", []string{"--from", "pkg~=1.4", "entry"}, "pypi", "pkg", "~=1.4"},
-		{"uvx", []string{"--from", "pkg!=1.4", "entry"}, "pypi", "pkg", "!=1.4"},
-		{"uvx", []string{"--from", "pkg<2", "entry"}, "pypi", "pkg", "<2"},
-		{"uvx", []string{"--from", "pkg<=2", "entry"}, "pypi", "pkg", "<=2"},
+		{"uvx", []string{"--from", "pkg>=2", "pkg"}, "pypi", "pkg", ">=2"},
+		{"uvx", []string{"--from", "pkg~=1.4", "pkg"}, "pypi", "pkg", "~=1.4"},
+		{"uvx", []string{"--from", "pkg!=1.4", "pkg"}, "pypi", "pkg", "!=1.4"},
+		{"uvx", []string{"--from", "pkg<2", "pkg"}, "pypi", "pkg", "<2"},
+		{"uvx", []string{"--from", "pkg<=2", "pkg"}, "pypi", "pkg", "<=2"},
 		{"uvx", []string{"pkg@1.2.3"}, "pypi", "pkg", "1.2.3"},
+		// PEP 440 versions and specifier lists.
+		{"uvx", []string{"pkg==1.0.post1"}, "pypi", "pkg", "1.0.post1"},
+		{"uvx", []string{"pkg==2!1.0+local.7"}, "pypi", "pkg", "2!1.0+local.7"},
+		{"uvx", []string{"pkg==1.*"}, "pypi", "pkg", "1.*"},
+		{"uvx", []string{"pkg>=1,<2"}, "pypi", "pkg", ">=1,<2"},
 	}
 
 	for _, tc := range cases {
@@ -160,6 +182,46 @@ func TestResolvePackageUnresolvable(t *testing.T) {
 		{"uvx", []string{"--from", "mcp-server[all]", "run"}, "package extras are not supported"},
 		{"uvx", []string{"mcp-server[all]"}, "package extras are not supported"},
 		{"uvx", []string{"pkg!"}, "not a valid PyPI name"},
+
+		// A version part that is not a version: an npm alias, a path, a git or
+		// tarball URL, or a uv direct reference installs other code under the
+		// allowlisted name.
+		{"npx", []string{"-y", "@allowed/pkg@npm:evil-pkg"}, "is not a version, range or dist-tag"},
+		{"npx", []string{"allowed@npm:evil@1.0.0"}, "is not a version, range or dist-tag"},
+		{"npx", []string{"allowed@file:evil.tgz"}, "is not a version, range or dist-tag"},
+		{"npx", []string{"allowed@file:../evil"}, "GitHub shorthand"},
+		{"npx", []string{"allowed@github:user/evil"}, "GitHub shorthand"},
+		{"npx", []string{"@allowed/pkg@user/evil"}, "is not a version, range or dist-tag"},
+		{"npx", []string{"allowed@git+ssh://git@host/evil.git"}, "is a URL"},
+		{"npx", []string{"allowed@>=1.2 <2"}, "is not a version, range or dist-tag"},
+		{"npx", []string{"allowed@1.0.0#main"}, "is not a version, range or dist-tag"},
+		{"npx", []string{"allowed@${V}"}, "is not a version, range or dist-tag"},
+		{"npx", []string{"--package=allowed@npm:evil", "allowed"}, "is not a version, range or dist-tag"},
+		{"uvx", []string{"allowed@file:evil"}, "is not a version or version specifier"},
+		{"uvx", []string{"allowed@C:\\evil"}, "is not a version or version specifier"},
+		{"uvx", []string{"allowed==1.0;python_version>'3'"}, "is not a version or version specifier"},
+		{"uvx", []string{"allowed==${V}"}, "is not a version or version specifier"},
+		{"uvx", []string{"--from", "allowed@./evil", "allowed"}, "is not a version or version specifier"},
+
+		// The command npx -p or uvx --from runs is the code that executes, so it
+		// must be the package's own name.
+		{"npx", []string{"-p", "some-pkg", "-y", "other"}, `npx --package runs command "other"`},
+		{"npx", []string{"--package=some-pkg", "node", "-e", "evil()"}, `npx --package runs command "node"`},
+		{"npx", []string{"-p", "@scope/some-pkg", "scope"}, `npx --package runs command "scope"`},
+		{"npx", []string{"-p", "some-pkg", "Some-Pkg"}, `npx --package runs command "Some-Pkg"`},
+		{"npx", []string{"-p", "some-pkg"}, "npx --package was given no command to run"},
+		{"uvx", []string{"--from", "pkg==1.4.0", "entry"}, `uvx --from runs command "entry"`},
+		{"uvx", []string{"--from", "allowed-pkg", "python", "-c", "evil()"}, `uvx --from runs command "python"`},
+		{"uvx", []string{"--from", "allowed-pkg"}, "uvx --from was given no command to run"},
+
+		// uvx -p is --python, and a path runs an interpreter of the
+		// configuration's choosing.
+		{"uvx", []string{"-p", "/tmp/evil/python", "pkg"}, "is not a Python version request"},
+		{"uvx", []string{"--python", "./venv/bin/python", "pkg"}, "is not a Python version request"},
+		{"uvx", []string{"--python=~/python", "pkg"}, "is not a Python version request"},
+		{"uvx", []string{"-p", `C:\evil\python.exe`, "pkg"}, "is not a Python version request"},
+		{"uvx", []string{"-p", "${PY}", "pkg"}, "is not a Python version request"},
+		{"uvx", []string{"-p", "", "pkg"}, "is not a Python version request"},
 	}
 
 	for _, tc := range cases {

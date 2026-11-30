@@ -194,24 +194,113 @@ func resolvePackage(command string, args []string, goos string) (*types.Allowlis
 	if err != nil {
 		return nil, err
 	}
-
-	var spec string
-	switch run {
-	case runnerNPX:
-		spec, err = npxSpec(args)
-	case runnerUVX:
-		spec, err = uvxSpec(args)
-	}
+	inv, err := runnerInvocation(run, args)
 	if err != nil {
 		return nil, err
 	}
 
+	var pkg *types.AllowlistServerPackage
 	switch run {
 	case runnerNPX:
-		return npmPackage(spec)
+		pkg, err = npmPackage(inv.spec)
 	default:
-		return pypiPackage(spec)
+		pkg, err = pypiPackage(inv.spec)
 	}
+	if err != nil {
+		return nil, err
+	}
+	if inv.viaFlag {
+		if err := checkFlagCommand(run, inv.command, pkg); err != nil {
+			return nil, err
+		}
+	}
+	return pkg, nil
+}
+
+// packageInvocation is what a package runner's arguments say about the code it
+// runs.
+type packageInvocation struct {
+	// spec is the package spec.
+	spec string
+	// viaFlag reports that the spec came from npx's -p/--package or uvx's --from.
+	// The first positional is then not the package but the command to run, which
+	// is command.
+	viaFlag bool
+	command string
+	// identityArgs is how many leading arguments decide what runs: the runner's
+	// flags, the spec, and the command. Every later argument is passed to the
+	// server as its own.
+	identityArgs int
+}
+
+// runnerInvocation parses a package runner's arguments.
+func runnerInvocation(run runner, args []string) (packageInvocation, error) {
+	if run == runnerNPX {
+		return npxSpec(args)
+	}
+	return uvxSpec(args)
+}
+
+// packageIdentityArgs returns how many of a stdio entry's leading arguments
+// decide what it runs: the runner's flags, the package spec, and the command
+// named after npx -p or uvx --from. It is zero for a command that is not a
+// supported runner, or whose arguments do not parse; such an entry is
+// unresolved for that reason, whatever its arguments hold.
+func packageIdentityArgs(command string, args []string, goos string) int {
+	run, err := parseRunner(command, goos)
+	if err != nil {
+		return 0
+	}
+	inv, err := runnerInvocation(run, args)
+	if err != nil {
+		return 0
+	}
+	return inv.identityArgs
+}
+
+// checkFlagCommand checks the command that npx -p/--package or uvx --from runs.
+//
+// Both runners install the package and then run the command with the package's
+// executables first on PATH, so the command can be any program at all, such as
+// `npx -p allowed-pkg node -e ...` or `uvx --from allowed-pkg python -c ...`:
+// the package identifies only what was installed, not what runs. The one command
+// accepted is the package's own name, the common form for a package whose
+// executable shares its name (`uvx --from mcp-server-fetch mcp-server-fetch`):
+// npm's unscoped name exactly, or a name that normalizes to the PyPI name. A
+// package that lacks such an executable lets the runner find the name on PATH,
+// which the hook already trusts to find the runner itself. Any other command
+// fails closed, as does the flag with no command after it.
+func checkFlagCommand(run runner, command string, pkg *types.AllowlistServerPackage) error {
+	flag := "--from"
+	if run == runnerNPX {
+		flag = "--package"
+	}
+	if command == "" {
+		return fmt.Errorf("%s %s was given no command to run", runnerName(run), flag)
+	}
+	var matches bool
+	switch run {
+	case runnerNPX:
+		_, unscoped, scoped := strings.Cut(pkg.Name, "/")
+		if !scoped {
+			unscoped = pkg.Name
+		}
+		matches = command == unscoped
+	default:
+		matches = validPyPIName(command) == nil && canonicalPyPIName(command) == pkg.Name
+	}
+	if !matches {
+		return fmt.Errorf("%s %s runs command %q, which is not the package's own name, so the package does not identify the code that runs",
+			runnerName(run), flag, command)
+	}
+	return nil
+}
+
+func runnerName(run runner) string {
+	if run == runnerNPX {
+		return "npx"
+	}
+	return "uvx"
 }
 
 // npxBooleanFlags are npx flags that cannot change which package runs.
@@ -245,23 +334,25 @@ var npxRejectedFlags = map[string]string{
 	"--npm":                 "substitutes the package manager that resolves the spec",
 }
 
-// npxSpec extracts the package spec from npx arguments.
+// npxSpec parses npx arguments.
 //
-// -p/--package supplies the spec and wins over a positional one, which is npx's
-// own behavior. More than one is ambiguous about which is the server.
-func npxSpec(args []string) (string, error) {
+// -p/--package supplies the spec, and the first positional is then the command
+// to run (see checkFlagCommand); without it the first positional is the spec.
+// More than one -p is ambiguous about which is the server.
+func npxSpec(args []string) (packageInvocation, error) {
 	var (
-		fromFlag   string
+		inv        = packageInvocation{identityArgs: len(args)}
 		positional string
-		seenFlag   bool
+		seen       bool
 		endOfFlags bool
 	)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
 		case endOfFlags || !strings.HasPrefix(arg, "-") || arg == "-":
-			if positional == "" {
-				positional = arg
+			if !seen {
+				seen, positional = true, arg
+				inv.identityArgs = i + 1
 			}
 			// npx passes every later positional to the package as its own
 			// arguments, so they say nothing about identity.
@@ -269,33 +360,35 @@ func npxSpec(args []string) (string, error) {
 		case arg == "--":
 			endOfFlags = true
 		case arg == "-p" || arg == "--package":
-			if seenFlag {
-				return "", fmt.Errorf("npx was given more than one --package spec, so the MCP server is ambiguous")
+			if inv.viaFlag {
+				return packageInvocation{}, fmt.Errorf("npx was given more than one --package spec, so the MCP server is ambiguous")
 			}
 			if i+1 >= len(args) {
-				return "", fmt.Errorf("npx flag %s has no value", arg)
+				return packageInvocation{}, fmt.Errorf("npx flag %s has no value", arg)
 			}
-			seenFlag, fromFlag = true, args[i+1]
+			inv.viaFlag, inv.spec = true, args[i+1]
 			i++
 		case strings.HasPrefix(arg, "--package="):
-			if seenFlag {
-				return "", fmt.Errorf("npx was given more than one --package spec, so the MCP server is ambiguous")
+			if inv.viaFlag {
+				return packageInvocation{}, fmt.Errorf("npx was given more than one --package spec, so the MCP server is ambiguous")
 			}
-			seenFlag, fromFlag = true, strings.TrimPrefix(arg, "--package=")
+			inv.viaFlag, inv.spec = true, strings.TrimPrefix(arg, "--package=")
 		default:
 			if err := rejectFlag("npx", arg, npxBooleanFlags, npxRejectedFlags); err != nil {
-				return "", err
+				return packageInvocation{}, err
 			}
 		}
 	}
 
-	if seenFlag {
-		return fromFlag, nil
+	if inv.viaFlag {
+		inv.command = positional
+		return inv, nil
 	}
 	if positional == "" {
-		return "", fmt.Errorf("npx was given no package to run")
+		return packageInvocation{}, fmt.Errorf("npx was given no package to run")
 	}
-	return positional, nil
+	inv.spec = positional
+	return inv, nil
 }
 
 // uvxBooleanFlags are uvx flags that cannot change which package runs.
@@ -307,10 +400,11 @@ var uvxBooleanFlags = map[string]struct{}{
 	"--offline":  {},
 }
 
-// uvxValueFlags are uvx flags that take a value and leave identity alone. -p is
-// --python here, NOT --package: in npx the same letter selects the package. The
-// two flag tables share no entries for exactly this reason.
-var uvxValueFlags = map[string]struct{}{
+// uvxPythonFlags select the interpreter, and are the only accepted uvx flags
+// that take a value. -p is --python here, NOT --package: in npx the same letter
+// selects the package. The two flag tables share no entries for exactly this
+// reason. The value must be a version request (see validPythonRequest).
+var uvxPythonFlags = map[string]struct{}{
 	"-p":       {},
 	"--python": {},
 }
@@ -338,67 +432,104 @@ var uvxRejectedFlags = map[string]string{
 	"--native-tls":        "changes how packages are fetched",
 }
 
-// uvxSpec extracts the package spec from uvx arguments.
+// uvxSpec parses uvx arguments.
 //
-// With --from, the first positional is the entrypoint name rather than the
-// package, so it is ignored. Without it, the first positional is the spec.
-func uvxSpec(args []string) (string, error) {
+// With --from, the first positional is the command to run rather than the
+// package (see checkFlagCommand). Without it, the first positional is the spec.
+func uvxSpec(args []string) (packageInvocation, error) {
 	var (
-		from       string
+		inv        = packageInvocation{identityArgs: len(args)}
 		positional string
-		seenFrom   bool
+		seen       bool
 		endOfFlags bool
 	)
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
 		case endOfFlags || !strings.HasPrefix(arg, "-") || arg == "-":
-			if positional == "" {
-				positional = arg
+			if !seen {
+				seen, positional = true, arg
+				inv.identityArgs = i + 1
 			}
 			endOfFlags = true
 		case arg == "--":
 			endOfFlags = true
 		case arg == "--from":
-			if seenFrom {
-				return "", fmt.Errorf("uvx was given more than one --from spec, so the MCP server is ambiguous")
+			if inv.viaFlag {
+				return packageInvocation{}, fmt.Errorf("uvx was given more than one --from spec, so the MCP server is ambiguous")
 			}
 			if i+1 >= len(args) {
-				return "", fmt.Errorf("uvx flag --from has no value")
+				return packageInvocation{}, fmt.Errorf("uvx flag --from has no value")
 			}
-			seenFrom, from = true, args[i+1]
+			inv.viaFlag, inv.spec = true, args[i+1]
 			i++
 		case strings.HasPrefix(arg, "--from="):
-			if seenFrom {
-				return "", fmt.Errorf("uvx was given more than one --from spec, so the MCP server is ambiguous")
+			if inv.viaFlag {
+				return packageInvocation{}, fmt.Errorf("uvx was given more than one --from spec, so the MCP server is ambiguous")
 			}
-			seenFrom, from = true, strings.TrimPrefix(arg, "--from=")
+			inv.viaFlag, inv.spec = true, strings.TrimPrefix(arg, "--from=")
 		default:
-			if _, ok := uvxValueFlags[arg]; ok {
+			if _, ok := uvxPythonFlags[arg]; ok {
 				if i+1 >= len(args) {
-					return "", fmt.Errorf("uvx flag %s has no value", arg)
+					return packageInvocation{}, fmt.Errorf("uvx flag %s has no value", arg)
+				}
+				if err := validPythonRequest(arg, args[i+1]); err != nil {
+					return packageInvocation{}, err
 				}
 				i++
 				continue
 			}
-			if name, _, ok := strings.Cut(arg, "="); ok {
-				if _, known := uvxValueFlags[name]; known {
+			if name, value, ok := strings.Cut(arg, "="); ok {
+				if _, known := uvxPythonFlags[name]; known {
+					if err := validPythonRequest(name, value); err != nil {
+						return packageInvocation{}, err
+					}
 					continue
 				}
 			}
 			if err := rejectFlag("uvx", arg, uvxBooleanFlags, uvxRejectedFlags); err != nil {
-				return "", err
+				return packageInvocation{}, err
 			}
 		}
 	}
 
-	if seenFrom {
-		return from, nil
+	if inv.viaFlag {
+		inv.command = positional
+		return inv, nil
 	}
 	if positional == "" {
-		return "", fmt.Errorf("uvx was given no package to run")
+		return packageInvocation{}, fmt.Errorf("uvx was given no package to run")
 	}
-	return positional, nil
+	inv.spec = positional
+	return inv, nil
+}
+
+// validPythonRequest checks the value of uvx -p/--python. uv takes a version
+// request such as "3.11", "cpython@3.12" or ">=3.10", an interpreter name it
+// looks up on PATH such as "python3.11", or a path to any interpreter. A path
+// runs an interpreter the configuration chose rather than one uv installs or
+// finds, and that interpreter can execute anything before the package does, so
+// only the characters of a version request or a bare name are accepted: no path
+// separator, drive colon, home tilde, whitespace, or ${...} reference.
+func validPythonRequest(flag, value string) error {
+	if value == "" || strings.HasPrefix(value, ".") || !onlyChars(value, "@.+-_!*,<>=~") {
+		return fmt.Errorf("uvx flag %s value %q is not a Python version request, so the interpreter that runs the package cannot be identified", flag, value)
+	}
+	return nil
+}
+
+// onlyChars reports whether s holds only ASCII letters, digits, and the given
+// punctuation.
+func onlyChars(s, punct string) bool {
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r < 0x80 && strings.ContainsRune(punct, r):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // rejectFlag accepts a known identity-neutral boolean flag and refuses anything
@@ -439,6 +570,29 @@ func checkRegistrySpec(spec string) error {
 	return nil
 }
 
+// The version part of a spec is reported to Obot verbatim, and an allowlist
+// entry with no version admits any of them, so a version must be one that still
+// names the package. npm's version part is not only a version: "npm:other@1"
+// installs the package other under the requested name, and "file:", "github:",
+// git and tarball URLs install whatever they point at, all while the name in
+// front still reads as the allowlisted package. uv's "name @ url" direct
+// reference does the same for PyPI.
+//
+// So a version may hold only letters, digits, and the punctuation of versions,
+// ranges and tags: no colon, slash, backslash, whitespace, "@", "#", or ${...}
+// reference, which also leaves out every alias and URL form. That refuses a few
+// real ranges, such as npm's ">=1.2 <2" and "1 || 2", which need a space; a
+// refused spec is unresolved, never misidentified.
+const (
+	// npmVersionPunct covers semver (1.2.3-beta.1+build), x-ranges (1.x, *),
+	// comparators (^ ~ < > =), hyphen-free alternation (1||2), and dist-tags.
+	npmVersionPunct = ".+-_^~<>=|*"
+	// pypiVersionPunct covers PEP 440 versions (1.0.post1, 2!1.0, 1.0+local),
+	// specifiers (== >= <= ~= != < > === and the * of a prefix match), and
+	// comma-separated specifier lists.
+	pypiVersionPunct = ".+-_!*,<>=~"
+)
+
 // npmPackage parses `[@scope/]name[@version]` into a canonical npm identity.
 func npmPackage(spec string) (*types.AllowlistServerPackage, error) {
 	spec = strings.TrimSpace(spec)
@@ -469,6 +623,9 @@ func npmPackage(spec string) (*types.AllowlistServerPackage, error) {
 	name = canonicalNPMName(name)
 	if err := validNPMName(name); err != nil {
 		return nil, err
+	}
+	if !onlyChars(version, npmVersionPunct) {
+		return nil, fmt.Errorf("package spec %q has version %q, which is not a version, range or dist-tag, so it may name other code than the package", spec, version)
 	}
 	return &types.AllowlistServerPackage{
 		Source:  types.AllowlistServerPackageSourceNPM,
@@ -531,6 +688,9 @@ func pypiPackage(spec string) (*types.AllowlistServerPackage, error) {
 
 	if err := validPyPIName(name); err != nil {
 		return nil, err
+	}
+	if !onlyChars(version, pypiVersionPunct) {
+		return nil, fmt.Errorf("package spec %q has version %q, which is not a version or version specifier, so it may name other code than the package", spec, version)
 	}
 	return &types.AllowlistServerPackage{
 		Source:  types.AllowlistServerPackageSourcePyPI,

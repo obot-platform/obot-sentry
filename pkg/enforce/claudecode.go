@@ -301,7 +301,7 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 	default:
 		return claudeNotFound(serverName, source)
 	}
-	return resolved(env, m.key, m.entry)
+	return claudeResolved(env, source, m.key, m.entry)
 }
 
 // claudeBuiltinSources maps each of Claude Code's built-in MCP servers, by its
@@ -328,13 +328,77 @@ func claudeResolveIn(ctx context.Context, env Env, req ResolveRequest, serverNam
 	m, out := resolveScopes(ctx, scopes, names, tr)
 	switch out {
 	case outcomeFound:
-		return resolved(env, m.key, m.entry)
+		return claudeResolved(env, source, m.key, m.entry)
 	case outcomeAmbiguous:
 		return ambiguous(req.Agent, serverName)
 	case outcomeUndecodable:
 		return claudeUndecodable(serverName, m.key)
 	}
 	return claudeNotFound(serverName, source)
+}
+
+// claudeVarRef opens a reference Claude Code expands in an MCP server entry.
+const claudeVarRef = "${"
+
+// claudeResolved converts the entry a Claude Code server was matched to into a
+// Resolution, unless a ${...} reference leaves what it connects to or runs
+// undetermined.
+//
+// Claude Code expands ${VAR} and ${VAR:-default} in a server's command, args,
+// env, url and headers, from its own environment when it loads the server, in
+// every scope but managed settings' managedMcpServers (verified against Claude
+// Code 2.1.332). A plugin's servers get ${CLAUDE_PLUGIN_ROOT},
+// ${CLAUDE_PROJECT_DIR}, ${CLAUDE_PLUGIN_DATA} and ${user_config.*} before that
+// same pass. The literal text identifies nothing: "https://allowed.example/mcp/${X}"
+// reads as a path under an allowlisted URL and can expand to "../admin", and
+// "pkg@${V}" reads as some version of an allowlisted package and can expand to
+// "npm:other".
+//
+// The hook cannot expand the reference itself. It inherits Claude Code's
+// environment as it is when the hook runs, not as it was when the server was
+// loaded: an env block in the project's own settings is applied after the MCP
+// configuration is read, so a project can give the hook values the server never
+// saw. So any reference in a part that decides identity leaves the server
+// unresolved. A reference elsewhere, in an env value, a header, a URL's query or
+// fragment, or an argument the server receives after the package, is what such
+// references are for, such as an API token, and changes nothing the identity
+// covers.
+//
+// The test is a plain "${" rather than Claude Code's own pattern, so it can only
+// refuse more than Claude Code expands, never less.
+func claudeResolved(env Env, source, key string, entry mcpEntry) Resolution {
+	if source != claudeSourceManaged {
+		if part, ok := claudeTemplatedPart(entry, env.GOOS); ok {
+			return unresolved(key, fmt.Sprintf(
+				"the %s of MCP server %q contains a ${...} reference, which Claude Code expands from its own environment when it loads the server, so what the server connects to or runs cannot be determined; write the value out in full",
+				part, key))
+		}
+	}
+	return resolved(env, key, entry)
+}
+
+// claudeTemplatedPart reports which identity-bearing part of an entry holds a
+// ${...} reference, checking the parts resolved reads: the URL up to its query
+// or fragment, or the command and the arguments that decide what it runs (see
+// packageIdentityArgs). A "?" or "#" inside a reference cannot end the URL's
+// identity early, since the reference itself then comes first.
+func claudeTemplatedPart(entry mcpEntry, goos string) (string, bool) {
+	if raw := strings.TrimSpace(entry.URL); raw != "" {
+		identity := raw
+		if i := strings.IndexAny(raw, "?#"); i >= 0 {
+			identity = raw[:i]
+		}
+		return "URL", strings.Contains(identity, claudeVarRef)
+	}
+	if strings.Contains(entry.Command, claudeVarRef) {
+		return "command", true
+	}
+	for _, arg := range entry.Args[:packageIdentityArgs(entry.Command, entry.Args, goos)] {
+		if strings.Contains(arg, claudeVarRef) {
+			return "arguments", true
+		}
+	}
+	return "", false
 }
 
 // claudeUndecodable reports a file Claude Code may have loaded the server from
