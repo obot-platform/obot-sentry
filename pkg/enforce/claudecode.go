@@ -389,8 +389,9 @@ const claudeEnvNamePart = "name of an environment variable"
 // claudeTemplatedPart reports which identity-bearing part of an entry holds a
 // ${...} reference, checking the parts resolved reads: the URL up to its query
 // or fragment, or the command and the arguments that decide what it runs (see
-// packageIdentityArgs), and the names in env. A "?" or "#" inside a reference cannot end the URL's
-// identity early, since the reference itself then comes first.
+// packageIdentityArgs), and the names in env. A "?" or "#" inside a reference
+// cannot end the URL's identity early, since the reference itself then comes
+// first.
 func claudeTemplatedPart(entry mcpEntry, goos string) (string, bool) {
 	if raw := strings.TrimSpace(entry.URL); raw != "" {
 		identity := raw

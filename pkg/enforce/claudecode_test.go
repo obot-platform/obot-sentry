@@ -950,14 +950,16 @@ func TestClaudeCodeVarReferencesInIdentity(t *testing.T) {
 		"plain":   `{"command":"npx","args":["-y","pkg"],"env":{"${X}":"--require ./x"}}`,
 		"default": `{"command":"npx","args":["-y","pkg"],"env":{"${X:-PATH}":"/tmp/evil"}}`,
 	} {
-		f := newFixture(t, "darwin")
-		project := f.path("proj")
-		f.write(filepath.Join(project, ".mcp.json"), `{"mcpServers":{"myserver":`+entry+`}}`)
-		res := Resolve(f.Env, claudeCodeReq(claudeSourceProject, "myserver", project))
-		assertUnresolved(t, res, "an environment variable name of MCP server \"myserver\" contains a ${...} reference")
-		if res.Identity.Package != nil {
-			t.Fatalf("%s: Identity = %+v, want none", name, res.Identity)
-		}
+		t.Run("env name "+name, func(t *testing.T) {
+			f := newFixture(t, "darwin")
+			project := f.path("proj")
+			f.write(filepath.Join(project, ".mcp.json"), `{"mcpServers":{"myserver":`+entry+`}}`)
+			res := Resolve(f.Env, claudeCodeReq(claudeSourceProject, "myserver", project))
+			assertUnresolved(t, res, "an environment variable name of MCP server \"myserver\" contains a ${...} reference")
+			if res.Identity.Package != nil {
+				t.Fatalf("Identity = %+v, want none", res.Identity)
+			}
+		})
 	}
 
 	// Arguments the runner itself refuses are unresolved for that reason instead,
