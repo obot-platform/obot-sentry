@@ -564,9 +564,8 @@ func TestEnforceKiroDryRunNeverBlocks(t *testing.T) {
 	}
 }
 
-// TestEnforceWatchdogBlocks covers a hook that cannot finish, here because the
-// account's home folder lookup hangs. Past its budget and grace period it must
-// block by exit status 2, never with an error main maps to another exit.
+// TestEnforceWatchdogBlocks covers a hung home-folder lookup, which must block by
+// exit status 2.
 func TestEnforceWatchdogBlocks(t *testing.T) {
 	budget, grace := enforceHookBudget, enforceHookGrace
 	enforceHookBudget, enforceHookGrace = 50*time.Millisecond, 50*time.Millisecond
@@ -574,9 +573,8 @@ func TestEnforceWatchdogBlocks(t *testing.T) {
 	home := homeFixture(t)
 	production := newEnforceEnv
 	t.Cleanup(func() { newEnforceEnv = production })
-	// Cleanups run last first: this one releases the hung lookup and waits for
-	// it to return before the ones above restore the globals it reads. Run
-	// copies the budget and grace before it starts, so nothing later reads them.
+	// Cleanups run last first, so this one releases the lookup before the globals
+	// are restored.
 	release, finished := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() {
 		close(release)

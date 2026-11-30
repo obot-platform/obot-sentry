@@ -20,12 +20,11 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// enforceHookBudget is how long the hook gives resolution and the Obot request.
-// It and enforceHookGrace are variables only so tests can shorten them.
+// enforceHookBudget and enforceHookGrace are variables so tests can shorten them.
 var enforceHookBudget = 5 * time.Second
 
-// enforceHookGrace is how long past enforceHookBudget the hook waits for a
-// verdict before it blocks the call by exit status.
+// enforceHookGrace is how long past the budget the hook waits before it blocks
+// the call by exit status.
 var enforceHookGrace = 2 * time.Second
 
 // newEnforceEnv builds the machine context the resolvers read. It is a variable
@@ -96,17 +95,9 @@ func (e *Enforce) Run(cmd *cobra.Command, _ []string) error {
 		return &ExitCodeError{Code: 2, Err: errors.New("--managed-by must be empty or obot-sentry")}
 	}
 
-	// The watchdog starts before anything that can block: reading the payload,
-	// looking up the account's home folder, which on macOS can wait on directory
-	// services, and resolving the call. The resolver observes its context between
-	// reads, but a single system call can still block past it, such as a stat on
-	// a hung network mount. Past the budget and a grace period, the hook fails
-	// closed by exit status rather than running into the agent's own hook
-	// timeout, which may let the call run.
-	//
-	// The resolver's deadline and the watchdog share one start time, so slow
-	// setup eats into the budget rather than the grace, and a verdict reached
-	// within the budget always has the full grace to be written.
+	// The watchdog covers everything that can block, including a single system call
+	// that ignores ctx. Without it the agent's own hook timeout applies, which may
+	// let the call run. The deadline and the watchdog share one start time.
 	budget, grace := enforceHookBudget, enforceHookGrace
 	start := time.Now()
 	ctx, cancel := context.WithDeadline(cmd.Context(), start.Add(budget))
@@ -151,8 +142,7 @@ func (e *Enforce) Run(cmd *cobra.Command, _ []string) error {
 		}
 		result = o.result
 	case <-watchdog.C:
-		// Never wrap context.DeadlineExceeded here: main maps it to exit 1, which
-		// does not block.
+		// main maps context.DeadlineExceeded to exit 1, which doesn't block.
 		return &ExitCodeError{Code: 2, Err: fmt.Errorf("the hook did not finish within %s, so the call is blocked", budget+grace)}
 	}
 	if result.Unusable {

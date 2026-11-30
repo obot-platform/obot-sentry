@@ -28,15 +28,12 @@ const (
 	claudeMarketplaceCatalog  = ".claude-plugin/marketplace.json"
 	claudePluginManifest      = ".claude-plugin/plugin.json"
 	claudePluginRootVar       = "${CLAUDE_PLUGIN_ROOT}"
-	// claudeSyncedPluginsDir holds the plugins Claude Code syncs from the user's
-	// claude.ai account, under the configuration directory.
+	// claudeSyncedPluginsDir holds the plugins Claude Code syncs from claude.ai.
 	claudeSyncedPluginsDir = "synced"
-	// maxClaudePluginInstalls bounds the installations and synced copies
-	// considered per call, and the folders listed in each synced folder, and
-	// maxClaudePluginServerFiles the server files one manifest may name. Claude
-	// Code has none of these bounds, and a server a later file or copy defines
-	// can override one an earlier one does, so past any of them the plugin
-	// servers are reported incomplete rather than truncated.
+	// maxClaudePluginInstalls bounds the installations, synced copies and synced
+	// folders read per call, and maxClaudePluginServerFiles the server files one
+	// manifest names. Claude Code has no such bounds, so past one the plugin servers
+	// are incomplete, not truncated.
 	maxClaudePluginInstalls    = 256
 	maxClaudePluginServerFiles = 16
 )
@@ -46,11 +43,9 @@ type claudePluginInstall struct {
 	InstallPath string
 }
 
-// claudePluginScopes returns one scope per plugin installation, and per copy of
-// the plugin synced from claude.ai (see claudeSyncedPluginScopes), all at rank:
-// peers, because which of them a session loads depends on settings the resolver
-// does not reproduce. Copies that define a server alike identify it; ones that
-// disagree leave it ambiguous.
+// claudePluginScopes returns one scope per installation and per synced copy of the
+// plugin, all peers: which one a session loads depends on settings the resolver
+// can't see.
 //
 // Every installation is a candidate, whatever its scope. A project- or
 // local-scoped one records the directory it was installed from, but Claude Code
@@ -65,9 +60,6 @@ type claudePluginInstall struct {
 func claudePluginScopes(ctx context.Context, loader *configLoader, configDir, server string, rank int, incomplete *bool) []scope {
 	registryPath := filepath.Join(configDir, "plugins", claudePluginRegistry)
 	var raw json.RawMessage
-	// A registry over the hook's size cap is undecodable: Claude Code reads it, so
-	// skipping it would let a synced copy answer alone for an installation that
-	// is running.
 	res := loadPluginJSON(ctx, loader, registryPath, &raw)
 	var plugins map[string]json.RawMessage
 	if res == loadOK {
@@ -99,8 +91,7 @@ func claudePluginScopes(ctx context.Context, loader *configLoader, configDir, se
 				return scopes
 			}
 			if !filepath.IsAbs(install.InstallPath) {
-				// What Claude Code makes of a relative path is not known, so the
-				// installation cannot be passed over for a peer to answer alone.
+				// Claude Code's handling of a relative path is unknown.
 				scopes = append(scopes, scope{path: registryPath, key: "plugin " + id, rank: rank, load: fixedServers(nil, loadUndecodable)})
 				continue
 			}
@@ -122,41 +113,16 @@ func claudePluginScopes(ctx context.Context, loader *configLoader, configDir, se
 	return scopes
 }
 
-// claudeSyncedPluginScopes returns one scope per copy of the plugin that can
-// define server among those Claude Code syncs from the user's claude.ai account,
-// at rank alongside the installations.
+// claudeSyncedPluginScopes returns a scope for each synced copy that can be the
+// plugin. Claude Code (2.1.332) loads a synced plugin from
+// <configDir>/plugins/synced/<org>_<account>/<item>/ in place of an installed
+// plugin that isn't enabled, and disableSideloadFlags doesn't stop it.
 //
-// Claude Code keeps a synced plugin in its own folder under
-// <configDir>/plugins/synced/<org>_<account>/, and loads it as "<plugin>@synced"
-// with no installation; its servers report the same "plugin:<plugin>:<server>"
-// name and plugin source as an installed plugin's. A synced plugin is dropped
-// only when an enabled installed plugin has its name, so one runs in the place of
-// an installation that is disabled or was never enabled. A user can upload a
-// plugin of their own to their claude.ai account, so its contents are no more
-// trusted than an installation's. disableSideloadFlags does not stop it.
-// (Verified against Claude Code 2.1.332.)
-//
-// Which copy runs depends on which account is signed in and which plugins are
-// enabled, and settings can change the latter without the hook seeing it, so
-// every copy is a peer: copies that agree identify the server, and ones that
-// disagree leave it ambiguous.
-//
-// A synced item is a candidate for a plugin when any name it may load under is
-// that plugin's: its folder name, with or without the "~g<n>" suffix Claude
-// Code adds to a later generation; the name its plugin.json gives; or the name
-// the account's manifest.json gives the item's plugin ID, which the item's
-// "<folder>.meta.json" records. On the claude.ai account this was checked
-// against, all three agree. Which of them Claude Code goes by was not settled,
-// so a match on any of them counts, and so does an item whose plugin.json,
-// meta file or account manifest exists but cannot be read for a name. An item
-// that names only other plugins is left out, so one the hook cannot decode does
-// not block every other plugin's servers.
-//
-// A candidate is read as the plugin the server name gives, for each way the
-// name splits into "plugin:<plugin>:<key>".
-//
-// A name starting with "." is never a synced item: Claude Code keeps its staging,
-// trash and bookkeeping there.
+// An item counts for a plugin when its folder name (with or without the "~g<n>"
+// generation suffix), its plugin.json name, or the account manifest's name for
+// the plugin ID in "<item>.meta.json" matches. Which one Claude Code uses wasn't
+// settled, so any match counts, as does an item whose name can't be read. Names
+// starting with "." are Claude Code's staging and bookkeeping.
 func claudeSyncedPluginScopes(ctx context.Context, loader *configLoader, configDir, server string, rank int, incomplete *bool) []scope {
 	plugins := claudePluginNamesOf(server)
 	if len(plugins) == 0 {
@@ -199,13 +165,12 @@ func claudeSyncedPluginScopes(ctx context.Context, loader *configLoader, configD
 	return scopes
 }
 
-// claudeSyncedGeneration matches the suffix Claude Code adds to the folder of a
-// later generation of a synced item.
+// claudeSyncedGeneration matches the suffix Claude Code adds to a later generation
+// of a synced item's folder.
 var claudeSyncedGeneration = regexp.MustCompile(`~g[0-9]+$`)
 
-// claudeSyncedManifest reads an account folder's manifest.json into a map from
-// plugin ID to name. known is false when the manifest exists but cannot be read
-// that way, so no item in the account can be ruled out by name.
+// claudeSyncedManifest maps plugin IDs to names from an account's manifest.json.
+// known is false when the manifest exists but can't be read.
 func claudeSyncedManifest(ctx context.Context, loader *configLoader, accountDir string) (map[string]string, bool) {
 	var raw json.RawMessage
 	switch loadPluginJSON(ctx, loader, filepath.Join(accountDir, "manifest.json"), &raw) {
@@ -239,10 +204,8 @@ func claudeSyncedManifest(ctx context.Context, loader *configLoader, accountDir 
 	return names, true
 }
 
-// claudeSyncedItemNames returns every name a synced item may load under: its
-// folder name with and without a generation suffix, its plugin.json name, and
-// the account manifest's name for the plugin ID its meta file records. known is
-// false when the plugin.json or meta file exists but cannot be read for a name.
+// claudeSyncedItemNames returns the names a synced item may load under. known is
+// false when its plugin.json or meta file exists but can't be read.
 func claudeSyncedItemNames(ctx context.Context, loader *configLoader, accountDir, item string, manifest map[string]string) (names []string, known bool) {
 	names = []string{item, claudeSyncedGeneration.ReplaceAllString(item, "")}
 	read := func(path, key string) (string, bool) {
@@ -278,10 +241,9 @@ func claudeSyncedItemNames(ctx context.Context, loader *configLoader, accountDir
 	return names, true
 }
 
-// openSyncedDir opens a folder without blocking. On macOS and Linux that is
-// openConfigFile, which a FIFO in the folder's place cannot hang. Windows has no
-// such FIFO, and its openConfigFile opens files for overlapped I/O, which is not
-// meant for listing a folder, so a plain open is used there.
+// openSyncedDir opens a folder without blocking on a FIFO in its place. Windows
+// has no FIFOs, and its openConfigFile uses overlapped handles, which aren't meant
+// for listing a folder.
 func openSyncedDir(dir string) (*os.File, error) {
 	if runtime.GOOS == "windows" {
 		return os.Open(dir)
@@ -290,8 +252,7 @@ func openSyncedDir(dir string) (*os.File, error) {
 }
 
 // claudePluginNamesOf returns each plugin name a "plugin:<plugin>:<key>" server
-// name can carry. A plugin name or key may itself hold a colon, so every split
-// with both parts non-empty is a candidate.
+// name can carry, since either part may hold a colon.
 func claudePluginNamesOf(server string) []string {
 	rest, ok := strings.CutPrefix(server, "plugin:")
 	if !ok {
@@ -306,23 +267,18 @@ func claudePluginNamesOf(server string) []string {
 	return names
 }
 
-// maxClaudeSyncedEntries bounds the entries read from one synced folder, folders
-// or not, so a folder stuffed with files cannot run the hook past its deadline.
+// maxClaudeSyncedEntries bounds the entries read from one synced folder, so a
+// folder full of files can't run the hook past its deadline.
 const maxClaudeSyncedEntries = 4096
 
-// claudeSyncedEntries lists the folders in dir, and links to folders, whose
-// names do not start with ".", sorted. A dir that does not exist, or is not a
-// directory, holds none. One that cannot be listed in full, holds more than
-// maxClaudeSyncedEntries entries or more than maxClaudePluginInstalls folders,
-// or is still being listed when ctx ends, leaves the plugin servers incomplete,
-// with ok false.
+// claudeSyncedEntries lists the folders and folder links in dir, skipping names
+// that start with ".". ok is false, and incomplete set, when dir can't be fully
+// listed within the bounds and deadline.
 func claudeSyncedEntries(ctx context.Context, dir string, incomplete *bool) (names []string, ok bool) {
 	fail := func() ([]string, bool) {
 		*incomplete = true
 		return nil, false
 	}
-	// openConfigFile cannot block: a FIFO swapped in for the folder would hang a
-	// plain open until a writer came along, past the hook's deadline.
 	f, err := openSyncedDir(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -353,11 +309,9 @@ func claudeSyncedEntries(ctx context.Context, dir string, incomplete *bool) (nam
 			switch {
 			case entry.IsDir():
 			case entry.Type()&fs.ModeType == 0:
-				// A regular file is not a synced item.
 				continue
 			default:
-				// A link (or a Windows junction) is taken when it leads to a folder,
-				// in case Claude Code follows it.
+				// Claude Code may follow a link or junction to a folder.
 				info, err := os.Stat(filepath.Join(dir, name))
 				if err != nil || !info.IsDir() {
 					continue
@@ -379,26 +333,14 @@ func claudeSyncedEntries(ctx context.Context, dir string, incomplete *bool) (nam
 	return names, true
 }
 
-// loadPluginJSON reads a file that defines a plugin's servers: its manifest, a
-// server file, or its marketplace catalog. A file over maxConfigBytes is
-// undecodable rather than unusable. Claude Code has no such cap and would read
-// it, so it must not be passed over for another copy of the plugin to answer.
-//
-// So is any other file that exists but that the hook cannot read: one that is
-// not a regular file, such as a FIFO a process keeps writing to, or one behind a
-// link the hook's opener refuses. Claude Code may read it, so it cannot be
-// passed over either.
+// loadPluginJSON reads a plugin manifest, server file or catalog. A file that
+// exists but can't be read (over maxConfigBytes, not a regular file, or behind a
+// link the opener refuses) is undecodable, not skipped, because Claude Code may
+// read it and another copy would then answer in its place.
 func loadPluginJSON(ctx context.Context, loader *configLoader, path string, out any) loadResult {
-	// A read failure is told apart from a parse failure first. Claude Code cannot
-	// parse a malformed file either, so that one loads nothing; but a file that
-	// exists and that the hook cannot read, because it is oversized, not a
-	// regular file, or behind a link the hook's opener refuses (such as a
-	// Windows junction), may be one Claude Code reads.
-	//
-	// A path the hook's opener refuses outright, such as a Windows pipe or device
-	// namespace, is undecodable without a stat that could open it. A file the
-	// opener refuses because it sits behind a link, and that the stat finds
-	// missing, is absent, as Claude Code finds it.
+	// A malformed file loads nothing in Claude Code either, so only a read failure
+	// is checked here. A missing file behind a refused link is absent to Claude Code
+	// too. A Windows pipe or device path isn't stat'ed, since stat could open it.
 	if _, res := loader.readConfigLimit(ctx, path, maxConfigBytes); res == loadUnusable && ctx.Err() == nil {
 		if hasWindowsSpecialNamespace(path) {
 			return loadUndecodable
@@ -414,14 +356,13 @@ func loadPluginJSON(ctx context.Context, loader *configLoader, path string, out 
 	return loader.loadStrictJSON(ctx, path, out, maxConfigBytes)
 }
 
-// claudeServerOfPlugin reports whether server, a "plugin:<plugin>:<server>" name,
-// is one plugin can define.
+// claudeServerOfPlugin reports whether plugin can define server, a
+// "plugin:<plugin>:<server>" name.
 func claudeServerOfPlugin(server, plugin string) bool {
 	return plugin != "" && strings.HasPrefix(server, "plugin:"+plugin+":")
 }
 
-// claudeNoCatalog is the marketplace catalog of a plugin that has none, such as a
-// synced one: only its own files define its servers.
+// claudeNoCatalog is the catalog of a plugin that has none, such as a synced one.
 func claudeNoCatalog(context.Context) (map[string]json.RawMessage, loadResult) {
 	return nil, loadOK
 }
@@ -665,11 +606,9 @@ func bareSourceName(source string) bool {
 }
 
 // marketplaceRelPath resolves a "./" catalog source inside the marketplace
-// folder. Claude Code strips the leading "." and its slashes, and refuses a path
-// with a "." or ".." segment, which loads nothing (loadUnusable); "./" alone is
-// the marketplace folder itself. A backslash or colon is undecodable: whether
-// Claude Code loads such a path is not known, so the installation cannot be
-// passed over for a peer to answer alone.
+// folder, as Claude Code does: it strips the leading "." and slashes and refuses
+// "." or ".." segments. A backslash or colon is undecodable, since Claude Code's
+// handling of it is unknown.
 func marketplaceRelPath(dir, rel string) (string, loadResult) {
 	rel = strings.TrimLeft(strings.TrimPrefix(rel, "."), "/")
 	if strings.ContainsAny(rel, `\:`) {

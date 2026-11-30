@@ -258,12 +258,10 @@ func mergeClaude(existing []byte, exe, goos string, enforcing bool) (mergeOutcom
 	return out, err
 }
 
-// ensureMarketplaceBlocked makes every member of obj named key a list holding an
-// entry for want's source, appending want to a list that lacks one and keeping
-// every entry already there. A JSON object may repeat a key and Claude Code keeps
-// the last, so each occurrence is fixed. A member that is not a list is replaced
-// by a list of want alone: Claude Code ignores such a value (verified against
-// Claude Code 2.1.332), so nothing it honored is lost.
+// ensureMarketplaceBlocked makes every member of obj named key a list holding
+// want's source, keeping existing entries. Claude Code keeps the last of a
+// repeated key, so every occurrence is fixed, and it ignores a non-list value
+// (2.1.332), so one is replaced.
 func ensureMarketplaceBlocked(obj *hujson.Object, key string, want claudeMarketplaceSource) error {
 	entry, err := jsonValueFromGo(want)
 	if err != nil {
@@ -292,8 +290,7 @@ func ensureMarketplaceBlocked(obj *hujson.Object, key string, want claudeMarketp
 	return nil
 }
 
-// marketplaceSource returns the source of a marketplace policy entry: its last
-// "source" member, as JSON.parse keeps, when that is a string.
+// marketplaceSource returns an entry's last "source" member, as JSON.parse keeps.
 func marketplaceSource(v hujson.Value) string {
 	obj, ok := asObject(&v)
 	if !ok {

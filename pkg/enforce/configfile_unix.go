@@ -19,6 +19,4 @@ func openConfigFilePlatform(path string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), path), nil
 }
 
-// hasWindowsSpecialNamespace reports a Windows device, pipe, or mailslot path,
-// which no other platform has.
 func hasWindowsSpecialNamespace(string) bool { return false }

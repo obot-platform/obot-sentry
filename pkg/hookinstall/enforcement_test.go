@@ -394,10 +394,7 @@ func TestEnforceDisablesClaudeSideloading(t *testing.T) {
 }
 
 // TestEnforceBlocksClaudeSkillsDirPlugins covers the skills-dir entry an
-// enforcing run adds to Claude Code's managed blockedMarketplaces, which the
-// enforcement hook needs to resolve plugin servers: it joins an administrator's
-// list rather than replacing it, is not added twice, replaces a value Claude Code
-// ignores, is restored when removed, and is left alone by an audit-only run.
+// enforcing run adds to the managed blockedMarketplaces list.
 func TestEnforceBlocksClaudeSkillsDirPlugins(t *testing.T) {
 	d := destFor(t, localagent.ClaudeCode, FormatJSON)
 	blocked := func(t *testing.T, data []byte) any {
@@ -450,7 +447,6 @@ func TestEnforceBlocksClaudeSkillsDirPlugins(t *testing.T) {
 		})
 	}
 
-	// Drift: the entry an administrator or user removes is put back.
 	installed, err := mergeConfig(d, nil, macExe, "darwin", true)
 	if err != nil {
 		t.Fatal(err)

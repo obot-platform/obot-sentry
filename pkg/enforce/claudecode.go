@@ -435,11 +435,9 @@ func claudeManagedSettingsFiles(env Env) (files []string, complete bool) {
 // hook-install turns it on with enforcement.
 const ClaudeDisableSideloadKey = "disableSideloadFlags"
 
-// claudeManagedDocs reads managed-settings.json and its drop-ins in the order
-// Claude Code applies them, skipping a file that is absent. ok is false when the
-// set cannot be read in full or a file cannot be parsed as a JSON object: the
-// managed settings are then unknown, and every check made from them must take
-// the answer that leaves a server unresolved.
+// claudeManagedDocs reads managed-settings.json and its drop-ins in Claude Code's
+// order. ok is false when one can't be read or parsed; callers then leave the
+// server unresolved.
 func claudeManagedDocs(ctx context.Context, loader *configLoader, env Env) (docs []map[string]json.RawMessage, ok bool) {
 	files, complete := claudeManagedSettingsFiles(env)
 	if !complete {
@@ -463,14 +461,9 @@ func claudeManagedDocs(ctx context.Context, loader *configLoader, env Env) (docs
 	return docs, true
 }
 
-// claudeSideloadDisabled reports whether the managed settings documents, in
-// Claude Code's order, set disableSideloadFlags to true, a later file overriding
-// an earlier one. A value that is not a boolean leaves the setting unknown, and
-// so not on.
-//
-// Claude Code honors the setting only from managed settings, where users cannot
-// turn it off. MDM profiles, the Windows registry, and server-delivered settings
-// are not read.
+// claudeSideloadDisabled reports whether the managed settings set
+// disableSideloadFlags to true, a later file overriding an earlier one. Claude
+// Code honors it only from managed settings.
 func claudeSideloadDisabled(docs []map[string]json.RawMessage) bool {
 	disabled := false
 	for _, members := range docs {
@@ -487,39 +480,18 @@ func claudeSideloadDisabled(docs []map[string]json.RawMessage) bool {
 	return disabled
 }
 
-// Claude Code's managed marketplace policy lists, and the sentinel source that
-// stands for the plugins it auto-loads from .claude/skills/ folders.
 const (
 	ClaudeBlockedMarketplacesKey = "blockedMarketplaces"
-	// ClaudeSkillsDirSource is the source of a .claude/skills/ plugin. Such a
-	// plugin is a folder under <configDir>/skills/ or the project's
-	// .claude/skills/ that holds a .claude-plugin folder. Claude Code loads it as
-	// "<name>@skills-dir" with no installation, and its MCP servers report the
-	// same "plugin:<plugin>:<server>" name and plugin source as an installed
-	// plugin's. It loads whenever no enabled installed plugin has its name (an
-	// installed plugin that was never enabled does not count), so it can run in
-	// the place of the installation the resolver reads. disableSideloadFlags does
-	// not stop it. (Verified against Claude Code 2.1.332.)
+	// ClaudeSkillsDirSource is the marketplace source of a .claude/skills/
+	// plugin. Claude Code (2.1.332) loads one in place of an installed plugin of
+	// the same name that isn't enabled, and disableSideloadFlags doesn't stop it.
 	ClaudeSkillsDirSource = "skills-dir"
 )
 
-// claudeSkillsDirBlocked reports whether the managed settings documents turn off
-// Claude Code's .claude/skills/ plugin scan with a blockedMarketplaces entry whose
-// source is "skills-dir", the entry an enforcing hook-install writes.
-//
-// Claude Code combines the list across managed-settings.json and its drop-ins
-// rather than letting a later file replace an earlier one's: an entry in any
-// file stays in force whatever another file sets, an empty list included. A
-// value that is not a list is ignored, and the source is matched exactly. An
-// entry may carry other fields, and other entries in the list may be malformed,
-// without changing this. (Each verified against Claude Code 2.1.332.)
-//
-// A strictKnownMarketplaces allowlist that leaves skills-dir out blocks the scan
-// too, but is not relied on: whether Claude Code honors a list with malformed
-// entries was not settled, and hook-install always writes the explicit entry.
-//
-// Server-delivered settings can add entries, which can only block the scan
-// further, so leaving them unread never reports it blocked when it is not.
+// claudeSkillsDirBlocked reports whether a managed blockedMarketplaces entry has
+// source "skills-dir". Claude Code (2.1.332) combines the list across
+// managed-settings.json and its drop-ins, so an entry in any file counts. A
+// strictKnownMarketplaces list also blocks the scan, but isn't relied on.
 func claudeSkillsDirBlocked(docs []map[string]json.RawMessage) bool {
 	for _, members := range docs {
 		if marketplaceListHas(members[ClaudeBlockedMarketplacesKey], ClaudeSkillsDirSource) {

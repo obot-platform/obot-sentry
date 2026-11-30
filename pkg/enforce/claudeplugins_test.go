@@ -15,15 +15,13 @@ func pluginReq(plugin, server, cwd string) ResolveRequest {
 	return claudeCodeReq(claudeSourcePlugin, "plugin:"+plugin+":"+server, cwd)
 }
 
-// claudeEnforcedManagedSettings is the part of managed-settings.json an
-// enforcing hook-install writes that plugin servers need: disableSideloadFlags,
-// and the skills-dir entry in blockedMarketplaces.
+// claudeEnforcedManagedSettings is what an enforcing hook-install writes that
+// plugin servers need.
 const claudeEnforcedManagedSettings = `{"` + ClaudeDisableSideloadKey + `":true,"` +
 	ClaudeBlockedMarketplacesKey + `":[{"source":"` + ClaudeSkillsDirSource + `"}]}`
 
-// pluginRegistry writes installed_plugins.json under configDir/plugins, and
-// writes the managed settings an enforcing install sets, without which no plugin
-// server resolves.
+// pluginRegistry writes installed_plugins.json under configDir/plugins and the
+// managed settings that plugin servers need.
 func (f *fixture) pluginRegistry(configDir, body string) {
 	f.t.Helper()
 	f.write(filepath.Join(configDir, "plugins", claudePluginRegistry), body)
@@ -450,13 +448,8 @@ func TestClaudeCodePluginsNeedSideloadDisabled(t *testing.T) {
 	})
 }
 
-// TestClaudeCodePluginsNeedSkillsDirBlocked covers the plugins Claude Code
-// auto-loads from .claude/skills/ folders. One runs in the place of an installed
-// plugin of its name that is not enabled, reporting the same server name and
-// source, and disableSideloadFlags does not stop it, so plugin servers resolve
-// only while a managed blockedMarketplaces entry for skills-dir turns the scan
-// off. Claude Code combines the list across managed-settings.json and its
-// drop-ins.
+// TestClaudeCodePluginsNeedSkillsDirBlocked covers the managed skills-dir entry
+// that plugin servers need.
 func TestClaudeCodePluginsNeedSkillsDirBlocked(t *testing.T) {
 	const (
 		resolves = "https://installed.example.com/mcp"
@@ -474,8 +467,7 @@ func TestClaudeCodePluginsNeedSkillsDirBlocked(t *testing.T) {
 		"source not a string":         {settings: `{"blockedMarketplaces":[{"source":["skills-dir"]}]}`},
 		"strict list allowing it":     {settings: `{"strictKnownMarketplaces":[{"source":"skills-dir"}]}`},
 		"strict list not a list":      {settings: `{"strictKnownMarketplaces":{"source":"github","repo":"o/r"}}`},
-		// A strict list that leaves skills-dir out blocks the scan too, but is not
-		// relied on: hook-install always writes the explicit entry.
+		// A strict list also blocks the scan, but the hook doesn't rely on it.
 		"empty strict list":     {settings: `{"strictKnownMarketplaces":[]}`},
 		"strict list without":   {settings: `{"strictKnownMarketplaces":[{"source":"github","repo":"o/r"}]}`},
 		"malformed strict list": {settings: `{"strictKnownMarketplaces":[123]}`},
@@ -523,12 +515,8 @@ func TestClaudeCodePluginsNeedSkillsDirBlocked(t *testing.T) {
 	}
 }
 
-// TestClaudeCodeSyncedPlugins covers the plugins Claude Code syncs from the
-// user's claude.ai account into <configDir>/plugins/synced/<org>_<account>/. One
-// runs in the place of an installed plugin of its name that is not enabled,
-// reporting the same server name and source, so every copy is a peer of the
-// installations: copies that agree identify the server, and ones that disagree
-// leave it ambiguous.
+// TestClaudeCodeSyncedPlugins covers plugins synced from claude.ai, which are
+// peers of the installations.
 func TestClaudeCodeSyncedPlugins(t *testing.T) {
 	const (
 		installed = "https://installed.example.com/mcp"
@@ -688,8 +676,7 @@ func TestClaudeCodeSyncedPlugins(t *testing.T) {
 		assertUnresolved(t, resolve(f), "could not all be listed")
 	})
 	t.Run("registry over the size cap", func(t *testing.T) {
-		// Claude Code reads the registry whatever its size, so a synced copy must
-		// not answer alone in place of the installation it lists.
+		// Claude Code reads the registry whatever its size.
 		f := newFixture(t, "darwin")
 		managed(f)
 		install(f, installed)
@@ -710,8 +697,6 @@ func TestClaudeCodeSyncedPlugins(t *testing.T) {
 		assertUnresolved(t, resolve(f), "cannot decode")
 	})
 	t.Run("an unrelated synced plugin the hook cannot decode", func(t *testing.T) {
-		// An item that names only another plugin is left out, so it does not
-		// block this plugin's servers.
 		f := newFixture(t, "darwin")
 		managed(f)
 		install(f, installed)
@@ -739,8 +724,7 @@ func TestClaudeCodeSyncedPlugins(t *testing.T) {
 		if err := os.Symlink(f.path("missing"), syncedDir(f, account, "dangling")); err != nil {
 			t.Skip(err)
 		}
-		// On Windows the hook's opener refuses a link to an absolute path, so the
-		// linked copy is undecodable rather than read.
+		// On Windows the opener refuses a link to an absolute path.
 		want := conflict
 		if runtime.GOOS == "windows" {
 			want = "cannot decode"
@@ -762,8 +746,7 @@ func TestClaudeCodeSyncedPlugins(t *testing.T) {
 		dir := sync(f, account, "p", `{"name":"p"}`, synced)
 		f.write(filepath.Join(dir, ".mcp.json"), `{"s":{"command":"${CLAUDE_PLUGIN_ROOT}/bin/server"}}`)
 		res := resolve(f)
-		// The root is substituted as text, as Claude Code does, so the rest of the
-		// path keeps its forward slashes on Windows.
+		// The root is substituted as text, as Claude Code does.
 		if want := dir + "/bin/server"; res.Identity.Command != want {
 			t.Fatalf("Command = %q, want %q (unresolved=%v, %s)", res.Identity.Command, want, res.Unresolved, res.Reason)
 		}

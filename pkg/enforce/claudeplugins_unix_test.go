@@ -11,9 +11,8 @@ import (
 	"time"
 )
 
-// TestClaudeCodeSyncedFIFODoesNotHang covers a FIFO put where Claude Code keeps
-// synced plugins. A plain open would block until a writer came along, past the
-// hook's deadline.
+// TestClaudeCodeSyncedFIFODoesNotHang covers a FIFO in place of the synced
+// folder, which a plain open would block on.
 func TestClaudeCodeSyncedFIFODoesNotHang(t *testing.T) {
 	f := newFixture(t, "darwin")
 	f.write(f.Env.claudeManagedPath(claudeManagedSettings), claudeEnforcedManagedSettings)
@@ -35,10 +34,8 @@ func TestClaudeCodeSyncedFIFODoesNotHang(t *testing.T) {
 	}
 }
 
-// TestClaudeCodePluginFIFOFilesFailClosed covers plugin files replaced by a
-// FIFO. The hook does not read one, but Claude Code may read it to the end
-// while a process writes to it, so the file cannot be passed over for a peer or
-// a lower file to answer.
+// TestClaudeCodePluginFIFOFilesFailClosed covers plugin files replaced by a FIFO,
+// which Claude Code may read while a process writes to it.
 func TestClaudeCodePluginFIFOFilesFailClosed(t *testing.T) {
 	for _, file := range []string{"registry", ".mcp.json", "plugin.json"} {
 		t.Run(file, func(t *testing.T) {
