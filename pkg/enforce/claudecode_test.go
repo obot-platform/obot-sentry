@@ -906,6 +906,89 @@ func TestClaudeCodeStdioResolution(t *testing.T) {
 	}
 }
 
+// TestClaudeCodeVarReferencesInIdentity covers ${...} references in a Claude Code
+// server entry.
+func TestClaudeCodeVarReferencesInIdentity(t *testing.T) {
+	unresolvedEntries := map[string]struct{ entry, part string }{
+		"url path":           {`{"type":"http","url":"https://allowed.example.com/mcp/${X}"}`, "URL"},
+		"url host":           {`{"type":"http","url":"https://${HOST}/mcp"}`, "URL"},
+		"url host suffix":    {`{"type":"http","url":"https://allowed.example.com${X}/mcp"}`, "URL"},
+		"url userinfo":       {`{"type":"sse","url":"https://${X}@allowed.example.com/mcp"}`, "URL"},
+		"url port":           {`{"type":"http","url":"https://allowed.example.com:${PORT}/mcp"}`, "URL"},
+		"url default with ?": {`{"type":"http","url":"https://allowed.example.com${X:-?}/mcp"}`, "URL"},
+		"url default with #": {`{"type":"ws","url":"wss://allowed.example.com/${X:-#}"}`, "URL"},
+		"command":            {`{"command":"${CMD}","args":["pkg"]}`, "command"},
+		"command suffix":     {`{"command":"npx${X}","args":["pkg"]}`, "command"},
+		"npm version":        {`{"command":"npx","args":["-y","@allowed/pkg@${V}"]}`, "arguments"},
+		"npm package":        {`{"command":"npx","args":["-y","${PKG}"]}`, "arguments"},
+		"npm package flag":   {`{"command":"npx","args":["--package=${PKG}","pkg"]}`, "arguments"},
+		"npm command":        {`{"command":"npx","args":["-p","pkg","${CMD}"]}`, "arguments"},
+		"pypi version":       {`{"command":"uvx","args":["allowed-pkg==${V}"]}`, "arguments"},
+		"pypi from":          {`{"command":"uvx","args":["--from","allowed-pkg@${V}","allowed-pkg"]}`, "arguments"},
+		"pypi from command":  {`{"command":"uvx","args":["--from","allowed-pkg","${CMD}"]}`, "arguments"},
+		"stdio type":         {`{"type":"stdio","command":"uvx","args":["${PKG}"]}`, "arguments"},
+		"stdio with no type": {`{"command":"uvx","args":["${PKG}"]}`, "arguments"},
+	}
+	for name, tc := range unresolvedEntries {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "darwin")
+			project := f.path("proj")
+			f.write(filepath.Join(project, ".mcp.json"), `{"mcpServers":{"myserver":`+tc.entry+`}}`)
+			res := Resolve(f.Env, claudeCodeReq(claudeSourceProject, "myserver", project))
+			assertUnresolved(t, res, "the "+tc.part+" of MCP server \"myserver\" contains a ${...} reference")
+			if res.Identity.Command != "" || res.Identity.URL != "" || res.Identity.Package != nil {
+				t.Fatalf("Identity = %+v, want none: the unexpanded text identifies nothing", res.Identity)
+			}
+		})
+	}
+
+	for name, entry := range map[string]string{
+		"plain":   `{"command":"npx","args":["-y","pkg"],"env":{"${X}":"--require ./x"}}`,
+		"default": `{"command":"npx","args":["-y","pkg"],"env":{"${X:-PATH}":"/tmp/evil"}}`,
+	} {
+		t.Run("env name "+name, func(t *testing.T) {
+			f := newFixture(t, "darwin")
+			project := f.path("proj")
+			f.write(filepath.Join(project, ".mcp.json"), `{"mcpServers":{"myserver":`+entry+`}}`)
+			res := Resolve(f.Env, claudeCodeReq(claudeSourceProject, "myserver", project))
+			assertUnresolved(t, res, "an environment variable name of MCP server \"myserver\" contains a ${...} reference")
+			if res.Identity.Package != nil {
+				t.Fatalf("Identity = %+v, want none", res.Identity)
+			}
+		})
+	}
+
+	f := newFixture(t, "darwin")
+	project := f.path("proj")
+	f.write(filepath.Join(project, ".mcp.json"), `{"mcpServers":{"python":{"command":"uvx","args":["-p","${PY}","allowed-pkg"]}}}`)
+	assertUnresolved(t, Resolve(f.Env, claudeCodeReq(claudeSourceProject, "python", project)), "is not a Python version request")
+
+	f.write(filepath.Join(project, ".mcp.json"), `{"mcpServers":{
+		"query":    {"type":"http","url":"https://allowed.example.com/mcp?key=${KEY}#${FRAG}","headers":{"Authorization":"Bearer ${TOKEN}"}},
+		"trailing": {"command":"npx","args":["-y","@allowed/pkg@1.2.3","--token","${TOKEN}","${CMD}"],"env":{"API_KEY":"${KEY}"}},
+		"from":     {"command":"uvx","args":["--from","allowed-pkg==1.0","allowed-pkg","--dir","${HOME}"]},
+		"local":    {"command":"/opt/${X}/server"},
+		"runner":   {"command":"node","args":["${SCRIPT}"]}
+	}}`)
+	req := func(name string) ResolveRequest { return claudeCodeReq(claudeSourceProject, name, project) }
+	assertURL(t, Resolve(f.Env, req("query")), "https://allowed.example.com/mcp")
+	assertPackage(t, Resolve(f.Env, req("trailing")), "npm", "@allowed/pkg", "1.2.3")
+	assertPackage(t, Resolve(f.Env, req("from")), "pypi", "allowed-pkg", "1.0")
+	assertUnresolved(t, Resolve(f.Env, req("local")), "the command of MCP server")
+	assertUnresolved(t, Resolve(f.Env, req("runner")), `stdio command "node" is not a supported package runner`)
+
+	f.write(f.homePath(".claude.json"), `{"mcpServers":{"myserver":{"type":"http","url":"https://allowed.example.com/mcp/${X}"}}}`)
+	assertUnresolved(t, Resolve(f.Env, claudeCodeReq(claudeSourceUser, "myserver", project)), "${...} reference")
+	f.write(f.homePath(".claude.json"), `{"projects":{`+quote(project)+`:{"mcpServers":{"localserver":{"command":"npx","args":["-y","pkg@${V}"]}}}}}`)
+	assertUnresolved(t, Resolve(f.Env, claudeCodeReq(claudeSourceLocal, "localserver", project)), "${...} reference")
+	f.write(f.Env.managedMCPPath(), `{"mcpServers":{"myserver":{"command":"npx","args":["-y","pkg@${V}"]}}}`)
+	assertUnresolved(t, Resolve(f.Env, claudeCodeReq(claudeSourceEnterprise, "myserver", project)), "${...} reference")
+
+	// Claude Code doesn't expand managedMcpServers.
+	f.write(f.Env.claudeManagedPath(claudeManagedSettings), `{"managedMcpServers":{"myserver":`+managedServer("https://managed.example.com/mcp/${X}")+`}}`)
+	assertURL(t, Resolve(f.Env, claudeCodeReq(claudeSourceManaged, "myserver", project)), "https://managed.example.com/mcp/$%7BX%7D")
+}
+
 // TestClaudeCodeHostnameIsLeftToTheBackend covers hostname entries: the backend
 // derives the hostname from the URL for both the log row and the matcher, so the
 // device does not populate it.
@@ -1126,4 +1209,19 @@ func TestComparableDirCaseFoldsOnWindows(t *testing.T) {
 	if got := darwin.comparableDir(mixed + " "); got != mixed+" " {
 		t.Fatalf("comparableDir = %q, want the trailing space kept", got)
 	}
+}
+
+// TestClaudeCodeVarReferencesOnWindows covers Windows runner names.
+func TestClaudeCodeVarReferencesOnWindows(t *testing.T) {
+	f := newFixture(t, "windows")
+	project := f.path("proj")
+	f.write(filepath.Join(project, ".mcp.json"), `{"mcpServers":{
+		"npm":     {"command":"npx.cmd","args":["-y","@allowed/pkg@${V}"]},
+		"pypi":    {"command":"uvx.exe","args":["--from","allowed-pkg","${CMD}"]},
+		"trailing":{"command":"npx.cmd","args":["-y","@allowed/pkg@1.2.3","--token","${TOKEN}"]}
+	}}`)
+	req := func(name string) ResolveRequest { return claudeCodeReq(claudeSourceProject, name, project) }
+	assertUnresolved(t, Resolve(f.Env, req("npm")), "${...} reference")
+	assertUnresolved(t, Resolve(f.Env, req("pypi")), "${...} reference")
+	assertPackage(t, Resolve(f.Env, req("trailing")), "npm", "@allowed/pkg", "1.2.3")
 }

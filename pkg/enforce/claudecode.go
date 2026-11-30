@@ -301,7 +301,7 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 	default:
 		return claudeNotFound(serverName, source)
 	}
-	return resolved(env, m.key, m.entry)
+	return claudeResolved(env, source, m.key, m.entry)
 }
 
 // claudeBuiltinSources maps each of Claude Code's built-in MCP servers, by its
@@ -328,13 +328,68 @@ func claudeResolveIn(ctx context.Context, env Env, req ResolveRequest, serverNam
 	m, out := resolveScopes(ctx, scopes, names, tr)
 	switch out {
 	case outcomeFound:
-		return resolved(env, m.key, m.entry)
+		return claudeResolved(env, source, m.key, m.entry)
 	case outcomeAmbiguous:
 		return ambiguous(req.Agent, serverName)
 	case outcomeUndecodable:
 		return claudeUndecodable(serverName, m.key)
 	}
 	return claudeNotFound(serverName, source)
+}
+
+// claudeVarRef opens a reference Claude Code expands in an MCP server entry.
+const claudeVarRef = "${"
+
+// claudeResolved leaves a server unresolved when a ${...} reference appears in a
+// part that decides what it connects to or runs. Claude Code expands ${VAR} and
+// ${VAR:-default} in command, args, env, url and headers when it loads a server,
+// in every scope except managedMcpServers (verified against 2.1.332). The hook
+// can't expand them: a project's settings can change the environment afterwards.
+func claudeResolved(env Env, source, key string, entry mcpEntry) Resolution {
+	if source != claudeSourceManaged {
+		if part, ok := claudeTemplatedPart(entry, env.GOOS); ok {
+			if part == claudeEnvNamePart {
+				return unresolved(key, fmt.Sprintf(
+					"an environment variable name of MCP server %q contains a ${...} reference, which could expand to a variable such as PATH; write the name out in full",
+					key))
+			}
+			return unresolved(key, fmt.Sprintf(
+				"the %s of MCP server %q contains a ${...} reference, which Claude Code expands from its own environment when it loads the server, so what the server connects to or runs cannot be determined; write the value out in full",
+				part, key))
+		}
+	}
+	return resolved(env, key, entry)
+}
+
+const claudeEnvNamePart = "name of an environment variable"
+
+// claudeTemplatedPart returns the identity-bearing part of entry that holds a
+// ${...} reference. A "?" or "#" inside a reference can't end the URL early,
+// because the reference comes first.
+func claudeTemplatedPart(entry mcpEntry, goos string) (string, bool) {
+	if raw := strings.TrimSpace(entry.URL); raw != "" {
+		identity := raw
+		if i := strings.IndexAny(raw, "?#"); i >= 0 {
+			identity = raw[:i]
+		}
+		return "URL", strings.Contains(identity, claudeVarRef)
+	}
+	if strings.Contains(entry.Command, claudeVarRef) {
+		return "command", true
+	}
+	for _, arg := range entry.Args[:packageIdentityArgs(entry.Command, entry.Args, goos)] {
+		if strings.Contains(arg, claudeVarRef) {
+			return "arguments", true
+		}
+	}
+	// Claude Code isn't known to expand env names, but one that expanded to PATH
+	// would change what runs.
+	for name := range entry.Environment {
+		if strings.Contains(name, claudeVarRef) {
+			return claudeEnvNamePart, true
+		}
+	}
+	return "", false
 }
 
 // claudeUndecodable reports a file Claude Code may have loaded the server from

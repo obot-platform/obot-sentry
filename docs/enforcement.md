@@ -20,7 +20,33 @@ The hook resolves a stdio command to an exact source, name, and version, or repo
 
 The hook refuses flags that change which code runs, because the package name would no longer identify the code. These include `npx -c`, `--registry`, `--node-options`, `uvx --with`, `--index-url`, `--from git+...`, and package extras. It accepts flags that cannot change the package: `-y`, `-q`, `--offline`, `npx -p` or `--package`, `uvx --from`, and `uvx -p` or `--python`. Note that `-p` means `--package` to `npx` and `--python` to `uvx`.
 
+With `npx -p` or `uvx --from`, the first argument after the flags is the command that runs. That command can be any program. The hook accepts only the package's own name there. For npm, that is the package name without its scope. For PyPI, it is a name that normalizes to the package name, as in `uvx --from mcp-server-fetch mcp-server-fetch`. Any other command is unidentified.
+
+`uvx -p` and `--python` take a version request or an interpreter name, such as `3.11`, `cpython@3.12`, or `python3.11`. A path to an interpreter is unidentified. uv can still resolve a name to a local file. The known limitation below describes that case.
+
+A version must be a version number, a range, or a tag, such as `1.2.3`, `^1.2`, `1.x`, `latest`, or `>=1,<2`. A version that is an alias or a URL is unidentified, because it names other code. Examples are an npm alias such as `pkg@npm:other`, `file:` and `github:` versions, and git or tarball URLs. The hook does not detect some versions that name local files. The known limitation below lists them. A range that needs a space, such as `>=1.2 <2` or `1 || 2`, is also unidentified. Write the range without spaces, such as `1||2`, or pin a version.
+
 Environment variables follow the same rule. An MCP entry is unidentified when its `env` redirects the runner or the package source, or injects code. Examples are `PATH`, `NODE_OPTIONS`, `NPM_CONFIG_*`, `COREPACK_*`, `UV_*`, `PYTHONPATH`, and dynamic-loader variables. The hook accepts variables that the server only reads as input, such as `GITHUB_TOKEN`, and never sends their values to Obot. The hook also refuses identity-changing variables in its own environment. It accepts an ordinary inherited `PATH`, including one that finds `npx` or `uvx` under Homebrew or another per-user install.
+
+### Known limitation: project files can replace a package
+
+The hook identifies an `npx` server by the package name in its configuration. It does not check the folder the server starts in. For Claude Code, that is the folder where the session started. npm uses files that a project ships before it uses the registry package. So files in that folder or a parent folder can make an allowed package name run the project's own code. With npm 11.19.1, each of these made npx run project code:
+
+- an executable in a `node_modules/.bin` folder
+- a copy of the package anywhere in `node_modules`, or a workspace with the package's name
+- a `bin` or `directories.bin` in `package.json`
+- a `.npmrc` that sets `registry` or another setting that changes where packages come from
+- a `PREFIX` or `DESTDIR` variable, or an `npm_config_*` variable that the hook does not refuse, when a project's agent settings pass it to the server
+
+Some package specs name local code without a URL. The hook reports these specs as the registry package:
+
+- an npm version that is a folder or tarball path, such as `pkg@.` or `pkg@evil.tgz`
+- a uvx `pkg@x` where `x` is not `latest` or a PEP 440 version. uv reads such an `x` as a local path.
+- a `uvx -p` name that is not a version, such as `venv` or `python3.11`. uv looks for that name as a folder or file in the start folder, then on `PATH`.
+
+Version managers such as asdf, mise, and Volta, and Corepack, can also change what runs. When `npx` or `uvx` on `PATH` is one of their shims, project files choose which runtime or runner runs. Examples are `.tool-versions` and the `packageManager` field of `package.json`. On Windows, a command may also run an executable from the start folder before one on `PATH`. We have not tested the Windows case.
+
+`uvx` 0.13.10 does not read project configuration, so the `node_modules`, `bin`, and `.npmrc` cases do not apply to it. The `pkg@x`, `-p`, version-manager, and Windows cases do apply. Starting a server from a folder outside any JavaScript project avoids the `node_modules`, `bin`, and `.npmrc` cases. Allowing a server by URL avoids every case in this section.
 
 Package names are normalized the way each registry does it, both on the device and when an allowlist entry is saved. PyPI names follow PEP 503, so `Mcp_Server.Git` becomes `mcp-server-git`. npm names are lowercased with the scope kept, so `@Scope/Pkg` becomes `@scope/pkg`. Versions are reported as written. An allowlist entry with no version matches every version.
 
@@ -28,18 +54,37 @@ Package names are normalized the way each registry does it, both on the device a
 |---|---|
 | `npx -y @modelcontextprotocol/server-github` | npm `@modelcontextprotocol/server-github`, any version |
 | `npx -y linear-mcp@1.2.3` | npm `linear-mcp` 1.2.3 |
-| `npx -p some-pkg -y other` | npm `some-pkg`, because `-p` takes precedence in npx |
+| `npx -p some-pkg -y some-pkg` | npm `some-pkg` |
+| `npx -p some-pkg -y other` | Unidentified, because `other` is not the package's own name |
 | `uvx mcp-server-git` | PyPI `mcp-server-git` |
 | `uvx awslabs.core-mcp-server@latest` | PyPI `awslabs-core-mcp-server` `latest` |
-| `uvx --from 'pkg==1.4.0' entry` | PyPI `pkg` 1.4.0 |
+| `uvx --from 'pkg==1.4.0' pkg` | PyPI `pkg` 1.4.0 |
+| `uvx --from 'pkg==1.4.0' entry` | Unidentified, because `entry` is not the package's own name |
 | `uvx -p 3.11 mcp-server-git` | PyPI `mcp-server-git`, since `-p` pins Python |
 | `npx -c 'foo && bar'` | Unidentified, because it runs an arbitrary command |
 | `npx --registry https://x/ pkg` | Unidentified, because it changes where the code comes from |
 | `uvx --with pandas pkg` | Unidentified, because it installs more than the named package |
 | `uvx --from git+https://...` | Unidentified, because it is not a registry package |
-| `uvx --from 'pkg[all]' entry` | Unidentified, because it requests extras |
+| `uvx --from 'pkg[all]' pkg` | Unidentified, because it requests extras |
+| `npx -y pkg@npm:other` | Unidentified, because the version is an alias for another package |
+| `uvx -p /opt/python/bin/python3 pkg` | Unidentified, because it runs a chosen interpreter |
 | `/opt/homebrew/bin/uvx pkg` | Unidentified, because it is a path |
 | `uv tool run pkg`, `node server.js`, `docker run ...` | Unidentified, because the runner is not supported |
+
+## `${VAR}` references in Claude Code
+
+Claude Code expands `${VAR}` and `${VAR:-default}` in an MCP server's configuration when it loads the server. It takes the values from its own environment at that moment. The hook cannot see those values. A project's settings can change Claude Code's environment after the servers load, so the hook's own environment may differ.
+
+The hook reports a Claude Code server as unidentified when a reference appears in a part that decides what the server connects to or runs:
+
+- the URL, before any `?` query or `#` fragment
+- the command
+- for `npx` and `uvx`, the arguments up to and including the package, and the command after `-p` or `--from`
+- for a stdio server, the name of an `env` variable. A name like `${X:-PATH}` could become `PATH`.
+
+The hook accepts a reference anywhere else. That includes an `env` value, a header, a URL's query, and an argument after the package, such as `--token ${GITHUB_TOKEN}`.
+
+The same rules apply to plugin servers. The hook substitutes `${CLAUDE_PLUGIN_ROOT}` itself. Any other reference makes a plugin server unidentified, including `${CLAUDE_PLUGIN_DATA}`, `${CLAUDE_PROJECT_DIR}`, and `${user_config.*}`. Claude Code does not expand `managedMcpServers` in managed settings, so the hook reads those values as written.
 
 ## Diagnosing a block
 

@@ -73,6 +73,36 @@ func TestClaudeCodePluginManifestServers(t *testing.T) {
 	}
 }
 
+// TestClaudeCodePluginVarReferences covers references in plugin servers. The hook
+// substitutes only ${CLAUDE_PLUGIN_ROOT}.
+func TestClaudeCodePluginVarReferences(t *testing.T) {
+	f := newFixture(t, "darwin")
+	project := f.path("proj")
+	install := f.mkdir(f.path("plugins", "kit"))
+	f.write(filepath.Join(install, ".mcp.json"), `{"mcpServers":{
+		"data":    {"command":"npx","args":["-y","${CLAUDE_PLUGIN_DATA}"]},
+		"project": {"type":"http","url":"https://allowed.example.com/${CLAUDE_PROJECT_DIR}"},
+		"option":  {"command":"uvx","args":["allowed-pkg==${user_config.version}"]},
+		"general": {"type":"http","url":"https://${HOST}/mcp"},
+		"token":   {"command":"npx","args":["-y","@acme/srv@1.2.3","--token","${user_config.token}"]},
+		"from":    {"command":"uvx","args":["--from","allowed-pkg","${user_config.entry}"]}
+	}}`)
+	f.pluginRegistry(f.homePath(".claude"), `{"version":2,"plugins":{"kit@mkt":[`+
+		`{"scope":"user","installPath":`+quote(install)+`}]}}`)
+
+	for _, server := range []string{"data", "project", "option", "general", "from"} {
+		assertUnresolved(t, Resolve(f.Env, pluginReq("kit", server, project)), "${...} reference")
+	}
+	assertPackage(t, Resolve(f.Env, pluginReq("kit", "token", project)), "npm", "@acme/srv", "1.2.3")
+
+	// Claude Code expands references in the substituted plugin root too.
+	odd := f.mkdir(f.path("plugins", "${X}"))
+	f.write(filepath.Join(odd, ".mcp.json"), `{"mcpServers":{"srv":{"type":"http","url":"https://allowed.example.com${CLAUDE_PLUGIN_ROOT}"}}}`)
+	f.pluginRegistry(f.homePath(".claude"), `{"version":2,"plugins":{"odd@mkt":[`+
+		`{"scope":"user","installPath":`+quote(odd)+`}]}}`)
+	assertUnresolved(t, Resolve(f.Env, pluginReq("odd", "srv", project)), "the URL of MCP server")
+}
+
 // TestClaudeCodePluginInlineManifest covers a manifest whose mcpServers is the
 // server table itself, with no .mcp.json beside it.
 func TestClaudeCodePluginInlineManifest(t *testing.T) {
