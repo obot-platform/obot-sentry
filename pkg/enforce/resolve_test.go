@@ -250,8 +250,9 @@ func TestResolveContextHonorsCancellation(t *testing.T) {
 
 func TestBuiltinNamesMatchTheNamespaceForm(t *testing.T) {
 	for _, name := range []string{
-		"Claude_Preview", // "Claude Preview", space folded
-		"Claude_Browser", // "Claude Browser", space folded
+		"Claude_Preview",   // "Claude Preview", space folded
+		"Claude_Browser",   // "Claude Browser", space folded
+		"Claude_in_Chrome", // "Claude in Chrome", spaces folded
 		"claude-in-chrome",
 		"computer-use",
 		"workspace",

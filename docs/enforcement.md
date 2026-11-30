@@ -131,11 +131,11 @@ The hook leaves these servers unresolved, so their calls are blocked:
 
 ### Built-in servers
 
-Claude Code has five built-in MCP servers. Its hook payload gives `computer-use` and `claude-in-chrome` the source `dynamic`. The Claude desktop app supplies `Claude Preview`, `Claude Browser`, and `workspace`, and the payload gives them the source `sdk`. The hook sends Obot a call to a built-in server with the server's name and no URL or package.
+Claude Code has six built-in MCP servers. Its hook payload gives `computer-use` and `claude-in-chrome` the source `dynamic`. The Claude desktop app supplies `Claude Preview`, `Claude Browser`, `Claude in Chrome`, and `workspace`, and the payload gives them the source `sdk`. The hook sends Obot a call to a built-in server with the server's name and no URL or package.
 
-Obot allows these calls only when the allowlist has "All built-in agent MCP servers" turned on. An allowlist entry for a URL, package, hostname, or connector cannot match a built-in server. The toggle allows all five servers or none of them.
+Obot allows these calls only when the allowlist has "All built-in agent MCP servers" turned on. An allowlist entry for a URL, package, hostname, or connector cannot match a built-in server. The toggle allows all six servers or none of them.
 
-Any Agent SDK app can register its own server named `Claude Preview`, `Claude Browser`, or `workspace`. The hook cannot tell that server apart from the desktop app's server. It reports the server as built-in, so the toggle allows its calls. Claude Code refuses all five names in its configuration files and in `--mcp-config`. Leave the toggle off if users run Agent SDK apps that you do not trust.
+Claude Code refuses the six names for every server except an SDK server. A stdio or HTTP server in a configuration file or in `--mcp-config` cannot use them. An Agent SDK app passes its servers to Claude Code as SDK servers. So any Agent SDK app can register a server named `Claude Preview`, `Claude Browser`, `Claude in Chrome`, or `workspace`. The hook cannot tell that server apart from the desktop app's server. It reports the server as built-in, so the toggle allows its calls. Leave the toggle off if users run Agent SDK apps that you do not trust.
 
 ### Plugins
 

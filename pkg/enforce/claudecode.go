@@ -307,19 +307,19 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 // claudeBuiltinSources maps each of Claude Code's built-in MCP servers, by its
 // exact name, to the one source it reports. computer-use and claude-in-chrome are
 // registered as stdio servers in the dynamic scope; the desktop host supplies
-// Claude Preview, Claude Browser and workspace as SDK servers. Claude Code
-// refuses these names from configuration files and --mcp-config, so under its
-// own source a name is the built-in; from any other source it is resolved as
-// reported. An Agent SDK host can still register an SDK server under one of the
-// SDK built-ins' names, and cannot be told apart from the desktop host.
+// Claude Preview, Claude Browser, Claude in Chrome and workspace as SDK servers.
+// Claude Code refuses these names for every server that is not an SDK server.
+// Any Agent SDK app can register an SDK server under one of the SDK built-ins'
+// names, and the hook cannot tell it apart from the desktop host.
 //
-// The names are builtinAgentMCPServers' Claude Code entries, which must agree
-// with obot.
+// The names are builtinAgentMCPServers' Claude Code entries. Obot matches
+// built-in names after removing everything but letters and digits.
 var claudeBuiltinSources = map[string]string{
 	"computer-use":     "dynamic",
 	"claude-in-chrome": "dynamic",
 	"Claude Preview":   "sdk",
 	"Claude Browser":   "sdk",
+	"Claude in Chrome": "sdk",
 	"workspace":        "sdk",
 }
 

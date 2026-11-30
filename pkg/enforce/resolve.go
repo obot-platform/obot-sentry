@@ -270,6 +270,7 @@ var builtinAgentMCPServers = map[localagent.Agent]map[string]struct{}{
 		"computer-use":     {},
 		"Claude Preview":   {},
 		"Claude Browser":   {},
+		"Claude in Chrome": {},
 	},
 }
 

@@ -127,8 +127,8 @@ func TestClaudeCodeConnector(t *testing.T) {
 // TestClaudeCodeBuiltinServerIsReportedByName covers Claude Code's built-in MCP
 // servers, reported by name for the built-in toggle. Each is matched by its exact
 // name and the one source it reports: computer-use and claude-in-chrome are
-// dynamic-scope stdio servers, and the desktop host supplies Claude Preview,
-// Claude Browser and workspace as SDK servers.
+// dynamic-scope stdio servers, and the desktop host supplies the others as SDK
+// servers.
 func TestClaudeCodeBuiltinServerIsReportedByName(t *testing.T) {
 	f := newFixture(t, "darwin")
 	for name, source := range claudeBuiltinSources {
@@ -145,6 +145,8 @@ func TestClaudeCodeBuiltinServerIsReportedByName(t *testing.T) {
 		{"dynamic", "Claude Preview", "--mcp-config"},
 		{"agent", "workspace", "an agent definition"},
 		{"sdk", "Claude_Browser", "the SDK host"},
+		{"dynamic", "Claude in Chrome", "--mcp-config"},
+		{"sdk", "claude in chrome", "the SDK host"},
 		{"newscope", "Claude Preview", "does not recognize"},
 	} {
 		assertUnresolved(t, Resolve(f.Env, claudeCodeReq(tc.source, tc.name, f.path("proj"))), tc.reason)
