@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -140,12 +141,19 @@ func claudePluginScopes(ctx context.Context, loader *configLoader, configDir, se
 // every copy is a peer: copies that agree identify the server, and ones that
 // disagree leave it ambiguous.
 //
-// Every synced item in every account folder is a candidate, whatever its folder
-// or plugin.json names it. Claude Code's own naming of a synced item was not
-// settled, and a copy left out could be the one running, while one taken in
-// needlessly can at worst leave a server ambiguous. An item that does not define
-// the server's key matches nothing; one that does is read as the plugin the
-// server name gives, for each way the name splits into "plugin:<plugin>:<key>".
+// A synced item is a candidate for a plugin when any name it may load under is
+// that plugin's: its folder name, with or without the "~g<n>" suffix Claude
+// Code adds to a later generation; the name its plugin.json gives; or the name
+// the account's manifest.json gives the item's plugin ID, which the item's
+// "<folder>.meta.json" records. On the claude.ai account this was checked
+// against, all three agree. Which of them Claude Code goes by was not settled,
+// so a match on any of them counts, and so does an item whose plugin.json,
+// meta file or account manifest exists but cannot be read for a name. An item
+// that names only other plugins is left out, so one the hook cannot decode does
+// not block every other plugin's servers.
+//
+// A candidate is read as the plugin the server name gives, for each way the
+// name splits into "plugin:<plugin>:<key>".
 //
 // A name starting with "." is never a synced item: Claude Code keeps its staging,
 // trash and bookkeeping there.
@@ -166,9 +174,15 @@ func claudeSyncedPluginScopes(ctx context.Context, loader *configLoader, configD
 		if !ok {
 			return nil
 		}
+		manifest, manifestKnown := claudeSyncedManifest(ctx, loader, dir)
 		for _, item := range items {
+			names, known := claudeSyncedItemNames(ctx, loader, dir, item, manifest)
+			known = known && manifestKnown
 			pluginDir := filepath.Join(dir, item)
 			for _, plugin := range plugins {
+				if known && !slices.Contains(names, plugin) {
+					continue
+				}
 				if len(scopes) == maxClaudePluginInstalls {
 					*incomplete = true
 					return scopes
@@ -183,6 +197,85 @@ func claudeSyncedPluginScopes(ctx context.Context, loader *configLoader, configD
 		}
 	}
 	return scopes
+}
+
+// claudeSyncedGeneration matches the suffix Claude Code adds to the folder of a
+// later generation of a synced item.
+var claudeSyncedGeneration = regexp.MustCompile(`~g[0-9]+$`)
+
+// claudeSyncedManifest reads an account folder's manifest.json into a map from
+// plugin ID to name. known is false when the manifest exists but cannot be read
+// that way, so no item in the account can be ruled out by name.
+func claudeSyncedManifest(ctx context.Context, loader *configLoader, accountDir string) (map[string]string, bool) {
+	var raw json.RawMessage
+	switch loadPluginJSON(ctx, loader, filepath.Join(accountDir, "manifest.json"), &raw) {
+	case loadAbsent:
+		return nil, true
+	case loadOK:
+	default:
+		return nil, false
+	}
+	doc, ok := exactObject(raw)
+	if !ok {
+		return nil, false
+	}
+	var entries []json.RawMessage
+	if list, present := doc["plugins"]; present && json.Unmarshal(list, &entries) != nil {
+		return nil, false
+	}
+	names := map[string]string{}
+	for _, raw := range entries {
+		entry, ok := exactObject(raw)
+		if !ok {
+			return nil, false
+		}
+		id, _, idOK := exactString(entry, "pluginId")
+		name, _, nameOK := exactString(entry, "name")
+		if !idOK || !nameOK {
+			return nil, false
+		}
+		names[id] = name
+	}
+	return names, true
+}
+
+// claudeSyncedItemNames returns every name a synced item may load under: its
+// folder name with and without a generation suffix, its plugin.json name, and
+// the account manifest's name for the plugin ID its meta file records. known is
+// false when the plugin.json or meta file exists but cannot be read for a name.
+func claudeSyncedItemNames(ctx context.Context, loader *configLoader, accountDir, item string, manifest map[string]string) (names []string, known bool) {
+	names = []string{item, claudeSyncedGeneration.ReplaceAllString(item, "")}
+	read := func(path, key string) (string, bool) {
+		var raw json.RawMessage
+		switch loadPluginJSON(ctx, loader, path, &raw) {
+		case loadAbsent:
+			return "", true
+		case loadOK:
+		default:
+			return "", false
+		}
+		doc, ok := exactObject(raw)
+		if !ok {
+			return "", false
+		}
+		value, _, ok := exactString(doc, key)
+		return value, ok
+	}
+	name, ok := read(filepath.Join(accountDir, item, filepath.FromSlash(claudePluginManifest)), "name")
+	if !ok {
+		return nil, false
+	}
+	if name != "" {
+		names = append(names, name)
+	}
+	id, ok := read(filepath.Join(accountDir, item+".meta.json"), "server_plugin_id")
+	if !ok {
+		return nil, false
+	}
+	if listed, found := manifest[id]; id != "" && found {
+		names = append(names, listed)
+	}
+	return names, true
 }
 
 // openSyncedDir opens a folder without blocking. On macOS and Linux that is

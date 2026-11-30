@@ -620,13 +620,42 @@ func TestClaudeCodeSyncedPlugins(t *testing.T) {
 		f.write(filepath.Join(dir, ".mcp.json"), `{"other":{"type":"http","url":"`+synced+`"}}`)
 		assertURL(t, resolve(f), installed)
 	})
-	t.Run("named by neither its folder nor its manifest", func(t *testing.T) {
-		// Claude Code's naming of a synced item is not settled, so any synced item
-		// defining the key is a candidate.
+	t.Run("named by none of its names", func(t *testing.T) {
 		f := newFixture(t, "darwin")
 		install(f, installed)
 		sync(f, account, "upload", `{"name":"q"}`, synced)
+		assertURL(t, resolve(f), installed)
+	})
+	t.Run("named by the account manifest", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "upload", `{"name":"q"}`, synced)
+		f.write(syncedDir(f, account, "manifest.json"), `{"plugins":[{"pluginId":"plugin_1","name":"p"}]}`)
+		f.write(syncedDir(f, account, "upload.meta.json"), `{"server_plugin_id":"plugin_1"}`)
 		assertUnresolved(t, resolve(f), conflict)
+	})
+	t.Run("a later generation", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "p~g2", "", synced)
+		assertUnresolved(t, resolve(f), conflict)
+	})
+	t.Run("names that cannot be read", func(t *testing.T) {
+		for _, tc := range []struct{ file, content string }{
+			{filepath.Join("upload", ".claude-plugin", "plugin.json"), `{"name":7}`},
+			{filepath.Join("upload", ".claude-plugin", "plugin.json"), `[]`},
+			{"upload.meta.json", `{"server_plugin_id":`},
+			{"manifest.json", `{"plugins":{}}`},
+		} {
+			f := newFixture(t, "darwin")
+			install(f, installed)
+			sync(f, account, "upload", "", synced)
+			f.write(syncedDir(f, account, tc.file), tc.content)
+			res := resolve(f)
+			if !res.Unresolved {
+				t.Fatalf("%s %s: resolved %+v, want the item counted as a candidate", tc.file, tc.content, res.Identity)
+			}
+		}
 	})
 	t.Run("manifest too deep to decode", func(t *testing.T) {
 		f := newFixture(t, "darwin")
@@ -681,13 +710,21 @@ func TestClaudeCodeSyncedPlugins(t *testing.T) {
 		assertUnresolved(t, resolve(f), "cannot decode")
 	})
 	t.Run("an unrelated synced plugin the hook cannot decode", func(t *testing.T) {
-		// Claude Code's naming of a synced item is not settled, so the hook cannot
-		// rule the item out, and fails closed.
+		// An item that names only another plugin is left out, so it does not
+		// block this plugin's servers.
 		f := newFixture(t, "darwin")
 		managed(f)
 		install(f, installed)
 		dir := f.mkdir(syncedDir(f, account, "unrelated"))
 		f.write(filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"unrelated","mcpServers":"./bundle.mcpb"}`)
+		assertURL(t, resolve(f), installed)
+	})
+	t.Run("a same-named synced plugin the hook cannot decode", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		managed(f)
+		install(f, installed)
+		dir := f.mkdir(syncedDir(f, account, "upload"))
+		f.write(filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"p","mcpServers":"./bundle.mcpb"}`)
 		assertUnresolved(t, resolve(f), "cannot decode")
 	})
 	t.Run("linked item", func(t *testing.T) {
@@ -696,7 +733,7 @@ func TestClaudeCodeSyncedPlugins(t *testing.T) {
 		target := f.mkdir(f.path("elsewhere", "p"))
 		f.write(filepath.Join(target, ".mcp.json"), `{"s":{"type":"http","url":"`+synced+`"}}`)
 		f.mkdir(syncedDir(f, account, ""))
-		if err := os.Symlink(target, syncedDir(f, account, "link")); err != nil {
+		if err := os.Symlink(target, syncedDir(f, account, "p")); err != nil {
 			t.Skip(err)
 		}
 		if err := os.Symlink(f.path("missing"), syncedDir(f, account, "dangling")); err != nil {
@@ -725,7 +762,9 @@ func TestClaudeCodeSyncedPlugins(t *testing.T) {
 		dir := sync(f, account, "p", `{"name":"p"}`, synced)
 		f.write(filepath.Join(dir, ".mcp.json"), `{"s":{"command":"${CLAUDE_PLUGIN_ROOT}/bin/server"}}`)
 		res := resolve(f)
-		if want := filepath.Join(dir, "bin", "server"); res.Identity.Command != want {
+		// The root is substituted as text, as Claude Code does, so the rest of the
+		// path keeps its forward slashes on Windows.
+		if want := dir + "/bin/server"; res.Identity.Command != want {
 			t.Fatalf("Command = %q, want %q (unresolved=%v, %s)", res.Identity.Command, want, res.Unresolved, res.Reason)
 		}
 	})
