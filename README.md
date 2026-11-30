@@ -80,16 +80,20 @@ Kiro runs no hooks in a workspace the user has not trusted or in a window with n
 
 Claude Code ranks its managed settings sources in this order:
 
-1. A policy helper
+1. A policy helper, which is a program an administrator configures to supply settings
 2. Server-managed settings
 3. The MDM policy: the `com.anthropic.claudecode` preference domain on macOS, or `HKLM\SOFTWARE\Policies\ClaudeCode` on Windows
 4. The managed settings file that `hook-install` writes, and its `managed-settings.d` folder
 
-By default, Claude Code uses only the highest source that contains a setting other than `managedSourcesBehavior`. If that source is not the managed settings file, Claude Code ignores the file. The hooks, `disableSideloadFlags` and the file's `managedMcpServers` then have no effect. `hook-install` does not detect this and still reports success.
+The Windows order comes from reading Claude Code's code. We have not tested it on Windows.
 
-If you deploy server-managed settings or an MDM policy, set `"managedSourcesBehavior": "merge"` in the highest source that contains other settings. Claude Code then merges every source. A higher source cannot turn off the file's `disableSideloadFlags`. The hook still reads only the file, so it blocks calls to servers that only a higher source delivers. If a higher source and the file define a server with the same name, Claude Code runs the higher source's definition, but the hook checks the file's.
+By default, Claude Code uses only the highest source that contains a setting other than `managedSourcesBehavior`. If that source is not the managed settings file, Claude Code ignores the file. The hooks and every other setting `hook-install` writes then have no effect. `hook-install` does not detect this and still reports success.
 
-Server-managed settings follow the claude.ai organization a user signs in to. A user could sign in to an organization whose settings shadow the file. `forceLoginOrgUUID` limits which organizations users can sign in to. Set it in the highest source you deploy, or in the file alongside `merge`. Its effect on another organization's settings has not been verified, and neither has the Windows behavior.
+If you deploy any higher source, set `"managedSourcesBehavior": "merge"` in the highest source that contains other settings. Claude Code then merges every source. A higher source cannot turn off the settings `hook-install` writes. The hook still reads only the file, so it blocks calls to servers that only a higher source delivers.
+
+With `merge`, a higher source and the file can define a server with the same name. Claude Code then runs the higher source's definition, but the hook checks the file's. The hook can then allow or block the call based on a server that is not the one running. Do not define a server in a higher source under a name the file also uses.
+
+Server-managed settings follow the claude.ai organization a user signs in to. A user could sign in to an organization whose settings shadow the file. `forceLoginOrgUUID` limits which organizations users can sign in to. Set it in the highest source you deploy. If you deploy only the file, set it there, where it applies only while no higher source exists. We have not tested its effect on another organization's settings.
 
 With enforcement on, `hook-install` sets `"disableSideloadFlags": true` in Claude Code's managed settings file. Claude Code then refuses `--plugin-dir`, `--plugin-url`, `--agents`, `--mcp-config`, and the other ways to load a plugin for one session. Without this setting, a session plugin could pose as an installed plugin with the same name. `hook-install` and `hook-uninstall` never remove the setting, because the file does not record who set it. To allow those flags again, delete `disableSideloadFlags` from the managed settings file.
 
