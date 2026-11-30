@@ -78,7 +78,7 @@ If `~/.claude/.config.json` exists, Claude Code reads `user` and `local` servers
 The hook leaves these servers unresolved, so their calls are blocked:
 
 - Servers from `--mcp-config`, the Agent SDK, or an agent definition, whose sources are `dynamic`, `sdk`, and `agent`. Claude Code's built-in servers are the exception and are reported by name.
-- Every MCP call from a Claude Code release before 2.1.274, which is the first to send `mcp_server`.
+- Every MCP call from a Claude Code release before 2.1.280, which is the first to send `mcp_server`.
 - `local` and `project` servers when the hook runs without `CLAUDE_PROJECT_DIR`.
 - A server whose file Claude Code may have loaded but the hook cannot decode, such as a file nested more than 10000 levels deep or a `.mcp.json` that is not an object. The hook does not let another file answer for it.
 
