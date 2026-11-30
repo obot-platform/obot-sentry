@@ -311,10 +311,10 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 // exact name, to the one source it reports. computer-use and claude-in-chrome are
 // registered by Claude Code itself as stdio servers in the dynamic scope. Claude
 // Code refuses these names from every configuration file and --mcp-config unless
-// the entry is an SDK server, and a stdio server registered under one of them
-// over the control protocol gets Claude Code's own built-in instead, so under
-// the dynamic source the name is the built-in, as far as tested. An SDK entry that takes one of
-// these names, from --mcp-config or an SDK host, reports source sdk. From any
+// the entry is an SDK server, and a stdio claude-in-chrome registered over the
+// control protocol got Claude Code's own server instead, so under the dynamic
+// source the name is the built-in, as far as tested. An SDK entry that takes one
+// of these names, from --mcp-config or an SDK host, reports source sdk. From any
 // other source the name is resolved as reported. (Verified against Claude Code
 // 2.1.332: a captured payload reported claude-in-chrome as dynamic, SDK servers
 // registered under each of these names reported sdk, and a stdio
@@ -334,7 +334,8 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 // the rest of the sdk source.
 //
 // The names are builtinAgentMCPServers' Claude Code entries, which must agree
-// with obot.
+// with obot. Until obot drops the desktop app's names from its copy, the two
+// differ on purpose; obot denies unresolved calls before it checks the list.
 var claudeBuiltinSources = map[string]string{
 	"computer-use":     "dynamic",
 	"claude-in-chrome": "dynamic",
