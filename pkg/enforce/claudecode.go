@@ -486,7 +486,6 @@ func claudeSideloadDisabled(docs []map[string]json.RawMessage) bool {
 // stands for the plugins it auto-loads from .claude/skills/ folders.
 const (
 	ClaudeBlockedMarketplacesKey = "blockedMarketplaces"
-	claudeStrictMarketplacesKey  = "strictKnownMarketplaces"
 	// ClaudeSkillsDirSource is the source of a .claude/skills/ plugin. Such a
 	// plugin is a folder under <configDir>/skills/ or the project's
 	// .claude/skills/ that holds a .claude-plugin folder. Claude Code loads it as
@@ -500,33 +499,29 @@ const (
 )
 
 // claudeSkillsDirBlocked reports whether the managed settings documents turn off
-// Claude Code's .claude/skills/ plugin scan, which they do when either:
+// Claude Code's .claude/skills/ plugin scan with a blockedMarketplaces entry whose
+// source is "skills-dir", the entry an enforcing hook-install writes.
 //
-//   - a blockedMarketplaces list has an entry whose source is "skills-dir"; or
-//   - there is a strictKnownMarketplaces list and none of its entries is.
-//
-// Claude Code combines each list across managed-settings.json and its drop-ins
+// Claude Code combines the list across managed-settings.json and its drop-ins
 // rather than letting a later file replace an earlier one's: an entry in any
 // file stays in force whatever another file sets, an empty list included. A
 // value that is not a list is ignored, and the source is matched exactly. An
 // entry may carry other fields, and other entries in the list may be malformed,
 // without changing this. (Each verified against Claude Code 2.1.332.)
 //
-// Server-delivered settings can add entries to both lists, which can only block
-// the scan further, so leaving them unread never reports it blocked when it is
-// not.
+// A strictKnownMarketplaces allowlist that leaves skills-dir out blocks the scan
+// too, but is not relied on: whether Claude Code honors a list with malformed
+// entries was not settled, and hook-install always writes the explicit entry.
+//
+// Server-delivered settings can add entries, which can only block the scan
+// further, so leaving them unread never reports it blocked when it is not.
 func claudeSkillsDirBlocked(docs []map[string]json.RawMessage) bool {
-	strict, skillsDirAllowed := false, false
 	for _, members := range docs {
 		if marketplaceListHas(members[ClaudeBlockedMarketplacesKey], ClaudeSkillsDirSource) {
 			return true
 		}
-		if raw, present := members[claudeStrictMarketplacesKey]; present && isJSONArray(raw) {
-			strict = true
-			skillsDirAllowed = skillsDirAllowed || marketplaceListHas(raw, ClaudeSkillsDirSource)
-		}
 	}
-	return strict && !skillsDirAllowed
+	return false
 }
 
 // marketplaceListHas reports whether raw is a list with an entry whose source is

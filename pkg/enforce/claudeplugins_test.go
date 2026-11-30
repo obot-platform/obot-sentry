@@ -443,9 +443,9 @@ func TestClaudeCodePluginsNeedSideloadDisabled(t *testing.T) {
 // auto-loads from .claude/skills/ folders. One runs in the place of an installed
 // plugin of its name that is not enabled, reporting the same server name and
 // source, and disableSideloadFlags does not stop it, so plugin servers resolve
-// only while managed settings turn the scan off: a blockedMarketplaces entry for
-// skills-dir, or a strictKnownMarketplaces list without one. Claude Code
-// combines each list across managed-settings.json and its drop-ins.
+// only while a managed blockedMarketplaces entry for skills-dir turns the scan
+// off. Claude Code combines the list across managed-settings.json and its
+// drop-ins.
 func TestClaudeCodePluginsNeedSkillsDirBlocked(t *testing.T) {
 	const (
 		resolves = "https://installed.example.com/mcp"
@@ -463,6 +463,11 @@ func TestClaudeCodePluginsNeedSkillsDirBlocked(t *testing.T) {
 		"source not a string":         {settings: `{"blockedMarketplaces":[{"source":["skills-dir"]}]}`},
 		"strict list allowing it":     {settings: `{"strictKnownMarketplaces":[{"source":"skills-dir"}]}`},
 		"strict list not a list":      {settings: `{"strictKnownMarketplaces":{"source":"github","repo":"o/r"}}`},
+		// A strict list that leaves skills-dir out blocks the scan too, but is not
+		// relied on: hook-install always writes the explicit entry.
+		"empty strict list":     {settings: `{"strictKnownMarketplaces":[]}`},
+		"strict list without":   {settings: `{"strictKnownMarketplaces":[{"source":"github","repo":"o/r"}]}`},
+		"malformed strict list": {settings: `{"strictKnownMarketplaces":[123]}`},
 		"strict list allowed by a drop-in": {
 			settings: `{"strictKnownMarketplaces":[{"source":"github","repo":"o/r"}]}`,
 			dropIn:   `{"strictKnownMarketplaces":[{"source":"skills-dir"}]}`,
@@ -485,8 +490,6 @@ func TestClaudeCodePluginsNeedSkillsDirBlocked(t *testing.T) {
 			settings: `{"blockedMarketplaces":[{"source":"skills-dir"}]}`,
 			dropIn:   `{"blockedMarketplaces":"none"}`, blocked: true,
 		},
-		"empty strict list":   {settings: `{"strictKnownMarketplaces":[]}`, blocked: true},
-		"strict list without": {settings: `{"strictKnownMarketplaces":[{"source":"github","repo":"o/r"}]}`, blocked: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, "darwin")
@@ -593,12 +596,70 @@ func TestClaudeCodeSyncedPlugins(t *testing.T) {
 		sync(f, other, "p", `{"name":"p"}`, installed)
 		assertUnresolved(t, resolve(f), conflict)
 	})
-	t.Run("another plugin", func(t *testing.T) {
+	t.Run("another plugin defining the key alike", func(t *testing.T) {
 		f := newFixture(t, "darwin")
 		install(f, installed)
-		sync(f, account, "q", `{"name":"q"}`, synced)
-		sync(f, account, "pp", `{"name":"pp"}`, synced)
+		sync(f, account, "q", `{"name":"q"}`, installed)
 		assertURL(t, resolve(f), installed)
+	})
+	t.Run("another plugin defining no such key", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		dir := f.mkdir(syncedDir(f, account, "q"))
+		f.write(filepath.Join(dir, ".mcp.json"), `{"other":{"type":"http","url":"`+synced+`"}}`)
+		assertURL(t, resolve(f), installed)
+	})
+	t.Run("named by neither its folder nor its manifest", func(t *testing.T) {
+		// Claude Code's naming of a synced item is not settled, so any synced item
+		// defining the key is a candidate.
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "upload", `{"name":"q"}`, synced)
+		assertUnresolved(t, resolve(f), conflict)
+	})
+	t.Run("manifest too deep to decode", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		deep := strings.Repeat("[", 10001) + strings.Repeat("]", 10001)
+		sync(f, account, "upload", `{"name":"p","x":`+deep+`}`, synced)
+		assertUnresolved(t, resolve(f), "cannot decode")
+	})
+	t.Run("manifest over the size cap", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		big := strings.Repeat(" ", int(maxConfigBytes)+1)
+		sync(f, account, "p", `{"name":"p"}`+big, synced)
+		assertUnresolved(t, resolve(f), "cannot decode")
+	})
+	t.Run("server file over the size cap", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		dir := sync(f, account, "p", `{"name":"p"}`, synced)
+		f.write(filepath.Join(dir, ".mcp.json"), `{"s":{"type":"http","url":"`+synced+`"}}`+strings.Repeat(" ", int(maxConfigBytes)+1))
+		assertUnresolved(t, resolve(f), "cannot decode")
+	})
+	t.Run("too many entries", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		dir := f.mkdir(syncedDir(f, account, ""))
+		for i := range maxClaudeSyncedEntries + 1 {
+			f.write(filepath.Join(dir, fmt.Sprintf("f%d.json", i)), `{}`)
+		}
+		assertUnresolved(t, resolve(f), "could not all be listed")
+	})
+	t.Run("linked item", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		target := f.mkdir(f.path("elsewhere", "p"))
+		f.write(filepath.Join(target, ".mcp.json"), `{"s":{"type":"http","url":"`+synced+`"}}`)
+		f.mkdir(syncedDir(f, account, ""))
+		if err := os.Symlink(target, syncedDir(f, account, "link")); err != nil {
+			t.Skip(err)
+		}
+		if err := os.Symlink(f.path("missing"), syncedDir(f, account, "dangling")); err != nil {
+			t.Skip(err)
+		}
+		assertUnresolved(t, resolve(f), conflict)
 	})
 	t.Run("bookkeeping folders", func(t *testing.T) {
 		f := newFixture(t, "darwin")
