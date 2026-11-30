@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -394,7 +395,10 @@ func TestClaudeCodePluginsNeedSideloadDisabled(t *testing.T) {
 		f.pluginRegistry(f.homePath(".claude"), `{"version":2,"plugins":{"p@mkt":[{"scope":"user","installPath":`+quote(install)+`}]}}`)
 		return f
 	}
-	const unset = "do not set " + ClaudeDisableSideloadKey
+	const (
+		unset      = "do not set " + ClaudeDisableSideloadKey
+		unreadable = "could not all be read"
+	)
 
 	f := setup(t)
 	assertURL(t, Resolve(f.Env, pluginReq("p", "s", f.path("proj"))), "https://installed.example.com/mcp")
@@ -405,7 +409,6 @@ func TestClaudeCodePluginsNeedSideloadDisabled(t *testing.T) {
 		"not a boolean":           {settings: `{"disableSideloadFlags":"true"}`},
 		"other case":              {settings: `{"DisableSideloadFlags":true}`},
 		"overridden by a drop-in": {settings: `{"disableSideloadFlags":true}`, dropIn: `{"disableSideloadFlags":false}`},
-		"unparseable":             {settings: `{"disableSideloadFlags":true,}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)
@@ -416,6 +419,12 @@ func TestClaudeCodePluginsNeedSideloadDisabled(t *testing.T) {
 			assertUnresolved(t, Resolve(f.Env, pluginReq("p", "s", f.path("proj"))), unset)
 		})
 	}
+
+	t.Run("unparseable", func(t *testing.T) {
+		f := setup(t)
+		f.write(f.Env.claudeManagedPath(claudeManagedSettings), `{"disableSideloadFlags":true,}`)
+		assertUnresolved(t, Resolve(f.Env, pluginReq("p", "s", f.path("proj"))), unreadable)
+	})
 
 	t.Run("set by a drop-in", func(t *testing.T) {
 		f := setup(t)
@@ -437,7 +446,7 @@ func TestClaudeCodePluginsNeedSideloadDisabled(t *testing.T) {
 		for i := range maxClaudeManagedDropIns + 1 {
 			f.write(f.Env.claudeManagedPath(claudeManagedDropInDir, fmt.Sprintf("%04d.json", i)), `{"disableSideloadFlags":true}`)
 		}
-		assertUnresolved(t, Resolve(f.Env, pluginReq("p", "s", f.path("proj"))), unset)
+		assertUnresolved(t, Resolve(f.Env, pluginReq("p", "s", f.path("proj"))), unreadable)
 	})
 }
 
@@ -693,7 +702,13 @@ func TestClaudeCodeSyncedPlugins(t *testing.T) {
 		if err := os.Symlink(f.path("missing"), syncedDir(f, account, "dangling")); err != nil {
 			t.Skip(err)
 		}
-		assertUnresolved(t, resolve(f), conflict)
+		// On Windows the hook's opener refuses a link to an absolute path, so the
+		// linked copy is undecodable rather than read.
+		want := conflict
+		if runtime.GOOS == "windows" {
+			want = "cannot decode"
+		}
+		assertUnresolved(t, resolve(f), want)
 	})
 	t.Run("bookkeeping folders", func(t *testing.T) {
 		f := newFixture(t, "darwin")

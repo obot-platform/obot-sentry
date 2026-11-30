@@ -291,17 +291,22 @@ func claudeSyncedEntries(ctx context.Context, dir string, incomplete *bool) (nam
 // undecodable rather than unusable. Claude Code has no such cap and would read
 // it, so it must not be passed over for another copy of the plugin to answer.
 //
-// So is one that exists but is not a regular file or a folder, such as a FIFO a
-// process keeps writing to: the hook refuses to read it, but Claude Code may read
-// it to the end, so it cannot be passed over either.
+// So is any other file that exists but that the hook cannot read: one that is
+// not a regular file, such as a FIFO a process keeps writing to, or one behind a
+// link the hook's opener refuses. Claude Code may read it, so it cannot be
+// passed over either.
 func loadPluginJSON(ctx context.Context, loader *configLoader, path string, out any) loadResult {
-	res := loader.loadStrictJSON(ctx, path, out, maxConfigBytes)
-	if res == loadUnusable && ctx.Err() == nil {
-		if info, err := os.Stat(path); err == nil && !info.IsDir() && (!info.Mode().IsRegular() || info.Size() > maxConfigBytes) {
+	// A read failure is told apart from a parse failure first. Claude Code cannot
+	// parse a malformed file either, so that one loads nothing; but a file that
+	// exists and that the hook cannot read, because it is oversized, not a
+	// regular file, or behind a link the hook's opener refuses (such as a
+	// Windows junction), may be one Claude Code reads.
+	if _, res := loader.readConfigLimit(ctx, path, maxConfigBytes); res == loadUnusable && ctx.Err() == nil {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
 			return loadUndecodable
 		}
 	}
-	return res
+	return loader.loadStrictJSON(ctx, path, out, maxConfigBytes)
 }
 
 // claudeServerOfPlugin reports whether server, a "plugin:<plugin>:<server>" name,

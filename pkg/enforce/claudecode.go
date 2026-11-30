@@ -208,7 +208,12 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 
 	case claudeSourcePlugin:
 		docs, ok := claudeManagedDocs(ctx, loader, env)
-		if !ok || !claudeSideloadDisabled(docs) {
+		if !ok {
+			return unresolved(serverName, fmt.Sprintf(
+				"Claude Code's managed settings could not all be read, so whether they set %s cannot be told, and plugin MCP server %q may come from a plugin loaded for this session only",
+				ClaudeDisableSideloadKey, serverName))
+		}
+		if !claudeSideloadDisabled(docs) {
 			return unresolved(serverName, fmt.Sprintf(
 				"Claude Code's managed settings do not set %s, so plugin MCP server %q may come from a plugin loaded for this session only rather than an installed one",
 				ClaudeDisableSideloadKey, serverName))

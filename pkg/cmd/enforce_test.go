@@ -572,14 +572,21 @@ func TestEnforceWatchdogBlocks(t *testing.T) {
 	enforceHookBudget, enforceHookGrace = 50*time.Millisecond, 50*time.Millisecond
 	t.Cleanup(func() { enforceHookBudget, enforceHookGrace = budget, grace })
 	home := homeFixture(t)
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
 	production := newEnforceEnv
+	t.Cleanup(func() { newEnforceEnv = production })
+	// Cleanups run last first: this one releases the hung lookup and waits for
+	// the hook's goroutine to finish before the ones above restore the globals
+	// it reads.
+	release, finished := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() {
+		close(release)
+		<-finished
+	})
 	newEnforceEnv = func() (enforce.Env, error) {
 		<-release
-		return production()
+		defer close(finished)
+		return enforce.Env{}, errors.New("released")
 	}
-	t.Cleanup(func() { newEnforceEnv = production })
 	input := writeTempFile(t, claudeMCPPayload(t, "mcp__linear__search_issues", "linear", "user", home))
 
 	start := time.Now()

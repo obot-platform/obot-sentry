@@ -103,7 +103,8 @@ func (e *Enforce) Run(cmd *cobra.Command, _ []string) error {
 	// a hung network mount. Past the budget and a grace period, the hook fails
 	// closed by exit status rather than running into the agent's own hook
 	// timeout, which may let the call run.
-	watchdog := time.NewTimer(enforceHookBudget + enforceHookGrace)
+	budget, grace := enforceHookBudget, enforceHookGrace
+	watchdog := time.NewTimer(budget + grace)
 	defer watchdog.Stop()
 
 	type outcome struct {
@@ -123,7 +124,7 @@ func (e *Enforce) Run(cmd *cobra.Command, _ []string) error {
 
 		env, envErr := newEnforceEnv()
 
-		ctx, cancel := context.WithTimeout(cmd.Context(), enforceHookBudget)
+		ctx, cancel := context.WithTimeout(cmd.Context(), budget)
 		defer cancel()
 
 		done <- outcome{result: enforce.Run(ctx, enforce.Options{
@@ -148,7 +149,7 @@ func (e *Enforce) Run(cmd *cobra.Command, _ []string) error {
 	case <-watchdog.C:
 		// Never wrap context.DeadlineExceeded here: main maps it to exit 1, which
 		// does not block.
-		return &ExitCodeError{Code: 2, Err: fmt.Errorf("the hook did not finish within %s, so the call is blocked", enforceHookBudget+enforceHookGrace)}
+		return &ExitCodeError{Code: 2, Err: fmt.Errorf("the hook did not finish within %s, so the call is blocked", budget+grace)}
 	}
 	if result.Unusable {
 		return &ExitCodeError{Code: 2, Err: errors.New(result.Reason)}
