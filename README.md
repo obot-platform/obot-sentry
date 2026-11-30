@@ -78,7 +78,24 @@ Kiro's hook file is in the user's home folder, so the user can delete it. The ho
 
 Kiro runs no hooks in a workspace the user has not trusted or in a window with no folder open. A folder trusted after Kiro starts runs no hooks until Kiro restarts ([kirodotdev/Kiro#11884](https://github.com/kirodotdev/Kiro/issues/11884)). The Kiro CLI runs hooks only on its v3 agent engine. Recent CLI versions use v3 for interactive sessions by default. They use v2 for `--no-interactive` or piped sessions, when resuming a v2 session, or when the user chooses it with `--v2` or the `chat.agentEngine` setting. obot-sentry does not change the engine setting.
 
-Claude Code reads only one managed settings source by default. If the device also receives Claude Code server-managed settings or an MDM policy, Claude Code ignores the managed settings file and its hooks. The MDM policy is the `com.anthropic.claudecode` preference domain on macOS and `HKLM\SOFTWARE\Policies\ClaudeCode` on Windows. `hook-install` does not detect this and still reports success. If you deploy either source, set `managedSourcesBehavior` to `merge` in the highest-ranked one.
+Claude Code ranks its managed settings sources in this order:
+
+1. A policy helper, which is a program an administrator configures to supply settings
+2. Server-managed settings
+3. The MDM policy: the `com.anthropic.claudecode` preference domain on macOS, or `HKLM\SOFTWARE\Policies\ClaudeCode` on Windows
+4. The managed settings file that `hook-install` writes, and its `managed-settings.d` folder
+
+On Windows, Claude Code also reads `HKCU\SOFTWARE\Policies\ClaudeCode`, which users can write without admin rights. It ranks below the managed settings file and cannot override the file's settings.
+
+By default, Claude Code uses only the highest source that contains a setting other than `managedSourcesBehavior`. If that source is not the managed settings file, Claude Code ignores the file. The hooks and every other setting `hook-install` writes then have no effect. `hook-install` does not detect this and still reports success.
+
+To see which sources a device has, start Claude Code with `--debug-file <path>`. The log lists the keys it found in the MDM policy (`MDM settings found`) and says whether it loaded server-managed settings (`Remote settings`). Claude Code caches a user's server-managed settings in `remote-settings.json` in the user's Claude configuration folder.
+
+If you deploy any higher source, set `"managedSourcesBehavior": "merge"` in the highest source that contains other settings. Claude Code then merges every source. A higher source cannot set `disableSideloadFlags` back to false or remove the `skills-dir` entry that `hook-install` adds to `blockedMarketplaces`. It can still turn the hooks off with `"disableAllHooks": true`, so do not set that in any managed source. The hook still reads only the file, so it blocks calls to servers that only a higher source delivers.
+
+With `merge`, a higher source and the file can define a server with the same name. Claude Code then runs the higher source's definition, but the hook checks the file's. The hook can then allow or block the call based on a server that is not the one running. Do not define a server in a higher source under a name the file also uses.
+
+Server-managed settings follow the claude.ai organization a user signs in to. A user could sign in to an organization whose settings replace the file. `forceLoginOrgUUID` limits which organizations users can sign in to. Set it in the highest source on the device that you deploy: the policy helper, the MDM policy, or the file. Setting it in server-managed settings does not help, because a user who signs in to another organization never receives them. Claude Code reads it from the file only when no higher source contains other settings, or when the highest source that contains other settings sets `merge`. We have not tested whether it stops another organization's server-managed settings from replacing the file.
 
 With enforcement on, `hook-install` sets `"disableSideloadFlags": true` in Claude Code's managed settings file. Claude Code then refuses `--plugin-dir`, `--plugin-url`, `--agents`, `--mcp-config`, and the other ways to load a plugin for one session. Without this setting, a session plugin could pose as an installed plugin with the same name. `hook-install` and `hook-uninstall` never remove the setting, because the file does not record who set it. To allow those flags again, delete `disableSideloadFlags` from the managed settings file.
 
