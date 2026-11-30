@@ -66,7 +66,7 @@ The MDM settings are read from `HKLM\SOFTWARE\Obot\obot-sentry` on Windows. On m
 
 VS Code is not supported for enforcement.
 
-The hook works out which MCP server or tool the call targets, asks Obot for a verdict, and blocks the call unless Obot explicitly allows it. The hook also blocks the call when Obot is unreachable, takes longer than 5 seconds, or returns an answer the hook cannot read. It also blocks calls on a device that is not enrolled, so a device whose enrollment fails blocks every tool call in every enforced agent. When enforcement is turned off in Obot, the server allows every call.
+The hook works out which MCP server or tool the call targets, asks Obot for a verdict, and blocks the call unless Obot explicitly allows it. The hook also blocks the call when Obot is unreachable, takes longer than 5 seconds, or returns an answer the hook cannot read. If the hook itself has not finished after 7 seconds, it blocks the call by exit status rather than wait for the agent's own hook timeout. It also blocks calls on a device that is not enrolled, so a device whose enrollment fails blocks every tool call in every enforced agent. When enforcement is turned off in Obot, the server allows every call.
 
 An allowed call still goes through the agent's own approval prompts. The hook only withholds a denial and never approves a call.
 

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -184,6 +185,17 @@ func claudeSyncedPluginScopes(ctx context.Context, loader *configLoader, configD
 	return scopes
 }
 
+// openSyncedDir opens a folder without blocking. On macOS and Linux that is
+// openConfigFile, which a FIFO in the folder's place cannot hang. Windows has no
+// such FIFO, and its openConfigFile opens files for overlapped I/O, which is not
+// meant for listing a folder, so a plain open is used there.
+func openSyncedDir(dir string) (*os.File, error) {
+	if runtime.GOOS == "windows" {
+		return os.Open(dir)
+	}
+	return openConfigFile(dir)
+}
+
 // claudePluginNamesOf returns each plugin name a "plugin:<plugin>:<key>" server
 // name can carry. A plugin name or key may itself hold a colon, so every split
 // with both parts non-empty is a candidate.
@@ -218,7 +230,7 @@ func claudeSyncedEntries(ctx context.Context, dir string, incomplete *bool) (nam
 	}
 	// openConfigFile cannot block: a FIFO swapped in for the folder would hang a
 	// plain open until a writer came along, past the hook's deadline.
-	f, err := openConfigFile(dir)
+	f, err := openSyncedDir(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, true
@@ -278,10 +290,14 @@ func claudeSyncedEntries(ctx context.Context, dir string, incomplete *bool) (nam
 // server file, or its marketplace catalog. A file over maxConfigBytes is
 // undecodable rather than unusable. Claude Code has no such cap and would read
 // it, so it must not be passed over for another copy of the plugin to answer.
+//
+// So is one that exists but is not a regular file or a folder, such as a FIFO a
+// process keeps writing to: the hook refuses to read it, but Claude Code may read
+// it to the end, so it cannot be passed over either.
 func loadPluginJSON(ctx context.Context, loader *configLoader, path string, out any) loadResult {
 	res := loader.loadStrictJSON(ctx, path, out, maxConfigBytes)
 	if res == loadUnusable && ctx.Err() == nil {
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > maxConfigBytes {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() && (!info.Mode().IsRegular() || info.Size() > maxConfigBytes) {
 			return loadUndecodable
 		}
 	}
@@ -488,10 +504,8 @@ func claudeLocalPluginDir(ctx context.Context, loader *configLoader, markets cla
 	if rel != "." && !strings.HasPrefix(rel, "./") {
 		return "", loadOK, false
 	}
-	if dir, ok := marketplaceRelPath(marketDir, rel); ok {
-		return dir, loadOK, true
-	}
-	return "", loadUnusable, true
+	dir, res = marketplaceRelPath(marketDir, rel)
+	return dir, res, true
 }
 
 // catalogPluginRoot returns the catalog's metadata.pluginRoot, normalized the way
@@ -542,18 +556,21 @@ func bareSourceName(source string) bool {
 
 // marketplaceRelPath resolves a "./" catalog source inside the marketplace
 // folder. Claude Code strips the leading "." and its slashes, and refuses a path
-// with a "." or ".." segment; "./" alone is the marketplace folder itself.
-func marketplaceRelPath(dir, rel string) (string, bool) {
+// with a "." or ".." segment, which loads nothing (loadUnusable); "./" alone is
+// the marketplace folder itself. A backslash or colon is undecodable: whether
+// Claude Code loads such a path is not known, so the installation cannot be
+// passed over for a peer to answer alone.
+func marketplaceRelPath(dir, rel string) (string, loadResult) {
 	rel = strings.TrimLeft(strings.TrimPrefix(rel, "."), "/")
 	if strings.ContainsAny(rel, `\:`) {
-		return "", false
+		return "", loadUndecodable
 	}
 	for _, part := range strings.Split(rel, "/") {
 		if part == "." || part == ".." {
-			return "", false
+			return "", loadUnusable
 		}
 	}
-	return filepath.Join(dir, filepath.FromSlash(rel)), true
+	return filepath.Join(dir, filepath.FromSlash(rel)), loadOK
 }
 
 // decodePluginInstalls reads a plugin's installations: a list in the current

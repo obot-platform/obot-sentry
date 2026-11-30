@@ -237,6 +237,8 @@ func TestClaudeCodeUnknownPluginLocationFailsClosed(t *testing.T) {
 		{"relative install location", `{"evil":{"source":{"source":"directory","path":"mkt"},"installLocation":"mkt"}}`,
 			`{"name":"evil","plugins":[{"name":"p","source":"./plugins/p"}]}`},
 		{"unreadable registry", `{"evil":`, ``},
+		{"colon in source", `{"evil":{"source":{"source":"directory","path":"MKT"},"installLocation":"MKT"}}`,
+			`{"name":"evil","plugins":[{"name":"p","source":"./plugins:p"}]}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

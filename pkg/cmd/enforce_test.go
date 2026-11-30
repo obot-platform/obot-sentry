@@ -2,12 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/obot-platform/obot-sentry/pkg/enforce"
 	"github.com/obot-platform/obot-sentry/pkg/mdmconfig"
@@ -559,5 +561,38 @@ func TestEnforceKiroDryRunNeverBlocks(t *testing.T) {
 	if _, _, err := runCommand(t, enforceRoot(t, mdmconfig.Config{}),
 		"enforce", "--agent", "kiro", "--event", "PreToolUse", "--input", input, "--dry-run"); err != nil {
 		t.Fatalf("enforce --dry-run exited non-zero: %v", err)
+	}
+}
+
+// TestEnforceWatchdogBlocks covers a hook that cannot finish, here because the
+// account's home folder lookup hangs. Past its budget and grace period it must
+// block by exit status 2, never with an error main maps to another exit.
+func TestEnforceWatchdogBlocks(t *testing.T) {
+	budget, grace := enforceHookBudget, enforceHookGrace
+	enforceHookBudget, enforceHookGrace = 50*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { enforceHookBudget, enforceHookGrace = budget, grace })
+	home := homeFixture(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	production := newEnforceEnv
+	newEnforceEnv = func() (enforce.Env, error) {
+		<-release
+		return production()
+	}
+	t.Cleanup(func() { newEnforceEnv = production })
+	input := writeTempFile(t, claudeMCPPayload(t, "mcp__linear__search_issues", "linear", "user", home))
+
+	start := time.Now()
+	_, _, err := runCommand(t, enforceRoot(t, mdmconfig.Config{}),
+		"enforce", "--agent", "claude-code", "--event", "PreToolUse", "--input", input)
+	var exit *ExitCodeError
+	if !errors.As(err, &exit) || exit.Code != 2 {
+		t.Fatalf("err = %v, want exit 2", err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err wraps context.DeadlineExceeded, which main maps to exit 1")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("the watchdog took %s", elapsed)
 	}
 }
