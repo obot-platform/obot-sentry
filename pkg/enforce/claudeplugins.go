@@ -301,9 +301,21 @@ func loadPluginJSON(ctx context.Context, loader *configLoader, path string, out 
 	// exists and that the hook cannot read, because it is oversized, not a
 	// regular file, or behind a link the hook's opener refuses (such as a
 	// Windows junction), may be one Claude Code reads.
+	//
+	// A path the hook's opener refuses outright, such as a Windows pipe or device
+	// namespace, is undecodable without a stat that could open it. A file the
+	// opener refuses because it sits behind a link, and that the stat finds
+	// missing, is absent, as Claude Code finds it.
 	if _, res := loader.readConfigLimit(ctx, path, maxConfigBytes); res == loadUnusable && ctx.Err() == nil {
-		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		if hasWindowsSpecialNamespace(path) {
 			return loadUndecodable
+		}
+		info, err := os.Stat(path)
+		switch {
+		case err == nil && !info.IsDir():
+			return loadUndecodable
+		case errors.Is(err, fs.ErrNotExist):
+			return loadAbsent
 		}
 	}
 	return loader.loadStrictJSON(ctx, path, out, maxConfigBytes)

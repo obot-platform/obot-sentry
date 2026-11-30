@@ -575,8 +575,8 @@ func TestEnforceWatchdogBlocks(t *testing.T) {
 	production := newEnforceEnv
 	t.Cleanup(func() { newEnforceEnv = production })
 	// Cleanups run last first: this one releases the hung lookup and waits for
-	// the hook's goroutine to finish before the ones above restore the globals
-	// it reads.
+	// it to return before the ones above restore the globals it reads. Run
+	// copies the budget and grace before it starts, so nothing later reads them.
 	release, finished := make(chan struct{}), make(chan struct{})
 	t.Cleanup(func() {
 		close(release)
