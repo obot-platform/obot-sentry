@@ -15,6 +15,7 @@ func TestOpenConfigFileRejectsSpecialNamespaces(t *testing.T) {
 		`\\?\GLOBALROOT\Device\NamedPipe\obot-sentry-test`,
 		`\\localhost\pipe\obot-sentry-test`,
 		`\\localhost\mailslot\obot-sentry-test`,
+		`\??\pipe\obot-sentry-test`,
 	} {
 		t.Run(strings.ReplaceAll(path, `\`, "_"), func(t *testing.T) {
 			f, err := openConfigFile(path)
