@@ -89,12 +89,13 @@ func TestClaudeCodePluginVarReferences(t *testing.T) {
 		"project": {"type":"http","url":"https://allowed.example.com/${CLAUDE_PROJECT_DIR}"},
 		"option":  {"command":"uvx","args":["allowed-pkg==${user_config.version}"]},
 		"general": {"type":"http","url":"https://${HOST}/mcp"},
-		"token":   {"command":"npx","args":["-y","@acme/srv@1.2.3","--token","${user_config.token}"]}
+		"token":   {"command":"npx","args":["-y","@acme/srv@1.2.3","--token","${user_config.token}"]},
+		"from":    {"command":"uvx","args":["--from","allowed-pkg","${user_config.entry}"]}
 	}}`)
 	f.pluginRegistry(f.homePath(".claude"), `{"version":2,"plugins":{"kit@mkt":[`+
 		`{"scope":"user","installPath":`+quote(install)+`}]}}`)
 
-	for _, server := range []string{"data", "project", "option", "general"} {
+	for _, server := range []string{"data", "project", "option", "general", "from"} {
 		assertUnresolved(t, Resolve(f.Env, pluginReq("kit", server, project)), "${...} reference")
 	}
 	assertPackage(t, Resolve(f.Env, pluginReq("kit", "token", project)), "npm", "@acme/srv", "1.2.3")

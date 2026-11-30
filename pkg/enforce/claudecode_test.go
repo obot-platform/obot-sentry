@@ -928,7 +928,8 @@ func TestClaudeCodeVarReferencesInIdentity(t *testing.T) {
 		"pypi version":       {`{"command":"uvx","args":["allowed-pkg==${V}"]}`, "arguments"},
 		"pypi from":          {`{"command":"uvx","args":["--from","allowed-pkg@${V}","allowed-pkg"]}`, "arguments"},
 		"pypi from command":  {`{"command":"uvx","args":["--from","allowed-pkg","${CMD}"]}`, "arguments"},
-		"stdio with no type": {`{"type":"stdio","command":"uvx","args":["${PKG}"]}`, "arguments"},
+		"stdio type":         {`{"type":"stdio","command":"uvx","args":["${PKG}"]}`, "arguments"},
+		"stdio with no type": {`{"command":"uvx","args":["${PKG}"]}`, "arguments"},
 	}
 	for name, tc := range unresolvedEntries {
 		t.Run(name, func(t *testing.T) {
@@ -969,6 +970,8 @@ func TestClaudeCodeVarReferencesInIdentity(t *testing.T) {
 	// Every source Claude Code expands is checked, not only the project.
 	f.write(f.homePath(".claude.json"), `{"mcpServers":{"myserver":{"type":"http","url":"https://allowed.example.com/mcp/${X}"}}}`)
 	assertUnresolved(t, Resolve(f.Env, claudeCodeReq(claudeSourceUser, "myserver", project)), "${...} reference")
+	f.write(f.homePath(".claude.json"), `{"projects":{`+quote(project)+`:{"mcpServers":{"localserver":{"command":"npx","args":["-y","pkg@${V}"]}}}}}`)
+	assertUnresolved(t, Resolve(f.Env, claudeCodeReq(claudeSourceLocal, "localserver", project)), "${...} reference")
 	f.write(f.Env.managedMCPPath(), `{"mcpServers":{"myserver":{"command":"npx","args":["-y","pkg@${V}"]}}}`)
 	assertUnresolved(t, Resolve(f.Env, claudeCodeReq(claudeSourceEnterprise, "myserver", project)), "${...} reference")
 
@@ -1198,4 +1201,20 @@ func TestComparableDirCaseFoldsOnWindows(t *testing.T) {
 	if got := darwin.comparableDir(mixed + " "); got != mixed+" " {
 		t.Fatalf("comparableDir = %q, want the trailing space kept", got)
 	}
+}
+
+// TestClaudeCodeVarReferencesOnWindows covers the ${...} check with Windows
+// runner names, whose identity arguments are counted the same way.
+func TestClaudeCodeVarReferencesOnWindows(t *testing.T) {
+	f := newFixture(t, "windows")
+	project := f.path("proj")
+	f.write(filepath.Join(project, ".mcp.json"), `{"mcpServers":{
+		"npm":     {"command":"npx.cmd","args":["-y","@allowed/pkg@${V}"]},
+		"pypi":    {"command":"uvx.exe","args":["--from","allowed-pkg","${CMD}"]},
+		"trailing":{"command":"npx.cmd","args":["-y","@allowed/pkg@1.2.3","--token","${TOKEN}"]}
+	}}`)
+	req := func(name string) ResolveRequest { return claudeCodeReq(claudeSourceProject, name, project) }
+	assertUnresolved(t, Resolve(f.Env, req("npm")), "${...} reference")
+	assertUnresolved(t, Resolve(f.Env, req("pypi")), "${...} reference")
+	assertPackage(t, Resolve(f.Env, req("trailing")), "npm", "@allowed/pkg", "1.2.3")
 }
