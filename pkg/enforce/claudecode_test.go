@@ -930,6 +930,7 @@ func TestClaudeCodeVarReferencesInIdentity(t *testing.T) {
 		"pypi from command":  {`{"command":"uvx","args":["--from","allowed-pkg","${CMD}"]}`, "arguments"},
 		"stdio type":         {`{"type":"stdio","command":"uvx","args":["${PKG}"]}`, "arguments"},
 		"stdio with no type": {`{"command":"uvx","args":["${PKG}"]}`, "arguments"},
+		"env name":           {`{"command":"npx","args":["-y","pkg"],"env":{"${X}":"--require ./x"}}`, "environment variable names"},
 	}
 	for name, tc := range unresolvedEntries {
 		t.Run(name, func(t *testing.T) {

@@ -582,7 +582,9 @@ func checkRegistrySpec(spec string) error {
 // ranges and tags: no colon, slash, backslash, whitespace, "@", "#", or ${...}
 // reference, which also leaves out every alias and URL form. That refuses a few
 // real ranges, such as npm's ">=1.2 <2" and "1 || 2", which need a space; a
-// refused spec is unresolved, never misidentified.
+// refused spec is unresolved, never misidentified. Local paths without a slash
+// still pass, such as npm's "pkg@." or "pkg@x.tgz" and uv's "pkg@x" for a
+// non-PEP 440 x; docs/enforcement.md lists them as a known limitation.
 const (
 	// npmVersionPunct covers semver (1.2.3-beta.1+build), x-ranges (1.x, *),
 	// comparators (^ ~ < > =), hyphen-free alternation (1||2), and dist-tags.

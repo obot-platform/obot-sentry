@@ -398,6 +398,14 @@ func claudeTemplatedPart(entry mcpEntry, goos string) (string, bool) {
 			return "arguments", true
 		}
 	}
+	// Claude Code is not known to expand environment names, but a name that
+	// expanded to PATH or NODE_OPTIONS would change what runs, so one holding a
+	// reference is refused rather than read as written.
+	for name := range entry.Environment {
+		if strings.Contains(name, claudeVarRef) {
+			return "environment variable names", true
+		}
+	}
 	return "", false
 }
 
