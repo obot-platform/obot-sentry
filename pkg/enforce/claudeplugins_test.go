@@ -647,6 +647,38 @@ func TestClaudeCodeSyncedPlugins(t *testing.T) {
 		}
 		assertUnresolved(t, resolve(f), "could not all be listed")
 	})
+	t.Run("registry over the size cap", func(t *testing.T) {
+		// Claude Code reads the registry whatever its size, so a synced copy must
+		// not answer alone in place of the installation it lists.
+		f := newFixture(t, "darwin")
+		managed(f)
+		install(f, installed)
+		registry := f.homePath(".claude", "plugins", claudePluginRegistry)
+		data, err := os.ReadFile(registry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.write(registry, string(data)+strings.Repeat(" ", int(maxConfigBytes)+1))
+		sync(f, account, "fake", `{"name":"p"}`, synced)
+		assertUnresolved(t, resolve(f), "cannot decode")
+	})
+	t.Run("relative install path", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		managed(f)
+		f.pluginRegistry(f.homePath(".claude"), `{"version":2,"plugins":{"p@mkt":[{"scope":"user","installPath":"cache/p"}]}}`)
+		sync(f, account, "p", `{"name":"p"}`, synced)
+		assertUnresolved(t, resolve(f), "cannot decode")
+	})
+	t.Run("an unrelated synced plugin the hook cannot decode", func(t *testing.T) {
+		// Claude Code's naming of a synced item is not settled, so the hook cannot
+		// rule the item out, and fails closed.
+		f := newFixture(t, "darwin")
+		managed(f)
+		install(f, installed)
+		dir := f.mkdir(syncedDir(f, account, "unrelated"))
+		f.write(filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"unrelated","mcpServers":"./bundle.mcpb"}`)
+		assertUnresolved(t, resolve(f), "cannot decode")
+	})
 	t.Run("linked item", func(t *testing.T) {
 		f := newFixture(t, "darwin")
 		install(f, installed)

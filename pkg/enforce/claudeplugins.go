@@ -63,7 +63,10 @@ type claudePluginInstall struct {
 func claudePluginScopes(ctx context.Context, loader *configLoader, configDir, server string, rank int, incomplete *bool) []scope {
 	registryPath := filepath.Join(configDir, "plugins", claudePluginRegistry)
 	var raw json.RawMessage
-	res := loader.loadStrictJSON(ctx, registryPath, &raw, maxConfigBytes)
+	// A registry over the hook's size cap is undecodable: Claude Code reads it, so
+	// skipping it would let a synced copy answer alone for an installation that
+	// is running.
+	res := loadPluginJSON(ctx, loader, registryPath, &raw)
 	var plugins map[string]json.RawMessage
 	if res == loadOK {
 		members, ok := exactObject(raw)
@@ -94,6 +97,9 @@ func claudePluginScopes(ctx context.Context, loader *configLoader, configDir, se
 				return scopes
 			}
 			if !filepath.IsAbs(install.InstallPath) {
+				// What Claude Code makes of a relative path is not known, so the
+				// installation cannot be passed over for a peer to answer alone.
+				scopes = append(scopes, scope{path: registryPath, key: "plugin " + id, rank: rank, load: fixedServers(nil, loadUndecodable)})
 				continue
 			}
 			s := scope{key: "plugin " + id, rank: rank}
@@ -210,7 +216,9 @@ func claudeSyncedEntries(ctx context.Context, dir string, incomplete *bool) (nam
 		*incomplete = true
 		return nil, false
 	}
-	f, err := os.Open(dir)
+	// openConfigFile cannot block: a FIFO swapped in for the folder would hang a
+	// plain open until a writer came along, past the hook's deadline.
+	f, err := openConfigFile(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, true

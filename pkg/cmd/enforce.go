@@ -22,6 +22,10 @@ import (
 
 const enforceHookBudget = 5 * time.Second
 
+// enforceHookGrace is how long past enforceHookBudget the hook waits for a
+// verdict before it blocks the call by exit status.
+const enforceHookGrace = 2 * time.Second
+
 // newEnforceEnv builds the machine context the resolvers read. It is a variable
 // only so tests can point the resolvers at a fixture home directory: production
 // takes the home directory from the account, never from the environment.
@@ -103,17 +107,30 @@ func (e *Enforce) Run(cmd *cobra.Command, _ []string) error {
 	ctx, cancel := context.WithTimeout(cmd.Context(), enforceHookBudget)
 	defer cancel()
 
-	result := enforce.Run(ctx, enforce.Options{
-		Env:             env,
-		Agent:           e.agent,
-		Event:           e.event,
-		Input:           input,
-		Stdout:          cmd.OutOrStdout(),
-		Stderr:          cmd.ErrOrStderr(),
-		Decide:          e.decider(envErr),
-		PrintNormalized: e.printNormalized,
-		DryRun:          e.dryRun,
-	})
+	// The resolver observes ctx between reads, but a single filesystem call can
+	// still block past it, such as a stat on a hung network mount. Past the
+	// budget and a grace period, the hook fails closed by exit status rather than
+	// running into the agent's own hook timeout, which may let the call run.
+	done := make(chan enforce.Result, 1)
+	go func() {
+		done <- enforce.Run(ctx, enforce.Options{
+			Env:             env,
+			Agent:           e.agent,
+			Event:           e.event,
+			Input:           input,
+			Stdout:          cmd.OutOrStdout(),
+			Stderr:          cmd.ErrOrStderr(),
+			Decide:          e.decider(envErr),
+			PrintNormalized: e.printNormalized,
+			DryRun:          e.dryRun,
+		})
+	}()
+	var result enforce.Result
+	select {
+	case result = <-done:
+	case <-time.After(enforceHookBudget + enforceHookGrace):
+		return &ExitCodeError{Code: 2, Err: fmt.Errorf("the hook did not finish within %s, so the call is blocked", enforceHookBudget+enforceHookGrace)}
+	}
 	if result.Unusable {
 		return &ExitCodeError{Code: 2, Err: errors.New(result.Reason)}
 	}
