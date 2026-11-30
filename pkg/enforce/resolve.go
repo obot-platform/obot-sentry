@@ -255,9 +255,9 @@ func enforcementURL(raw string) (string, bool) {
 // Code 2.1.311). An SDK server can take one of the names, but it reports source
 // sdk, so the source must match too. resolveClaudeCode checks
 // claudeBuiltinSources, which holds the same names, before reading anything, by
-// exact name and the one source each built-in reports. The Claude desktop app's built-ins are not here: they
-// arrive as SDK servers, which any Agent SDK app can register under the same
-// names (see claudeBuiltinSources).
+// exact name and the one source each built-in reports. The Claude desktop app's
+// servers are not here: they arrive as SDK servers, which any Agent SDK app can
+// register under the same names (see claudeBuiltinSources).
 //
 // Codex's built-ins are not here, because Codex does let a configured server
 // take a built-in name, and Codex Desktop itself configures node_repl. They are

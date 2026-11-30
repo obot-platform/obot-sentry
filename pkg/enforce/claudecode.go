@@ -220,7 +220,7 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 		}
 		reason := fmt.Sprintf("Claude Code loaded MCP server %q from %s, whose configuration the hook cannot read", serverName, where)
 		if source == "sdk" {
-			reason += ". Any app on the device can register an SDK server under any name, including the Claude desktop app's server names, so the hook cannot tell which app registered this one"
+			reason += ". Any Agent SDK app can register a server under this name, including the Claude desktop app's server names, so the hook cannot tell which app registered it. Allowing built-in servers does not allow it"
 		}
 		return unresolved(serverName, reason)
 	}
@@ -313,7 +313,7 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 // Code refuses these names from every configuration file and --mcp-config unless
 // the entry is an SDK server, and a stdio server registered under one of them
 // over the control protocol gets Claude Code's own built-in instead, so under
-// the dynamic source the name is the built-in. An SDK entry that takes one of
+// the dynamic source the name is the built-in, as far as tested. An SDK entry that takes one of
 // these names, from --mcp-config or an SDK host, reports source sdk. From any
 // other source the name is resolved as reported. (Verified against Claude Code
 // 2.1.332: a captured payload reported claude-in-chrome as dynamic, SDK servers
@@ -327,7 +327,8 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 // Claude in Chrome) are deliberately absent. The desktop app registers them as
 // SDK servers, and so can any Agent SDK app on the device, under the same names
 // and with the same reported source: Claude Code applies no reserved-name check
-// to SDK servers, disableSideloadFlags exempts them, and nothing in the payload
+// to SDK servers, disableSideloadFlags exempts them (read from Claude Code's
+// code, and seen with one SDK server while it was set), and nothing in the payload
 // or the hook's environment tells the desktop app from another host
 // (CLAUDE_CODE_ENTRYPOINT is set by the caller). They are left unresolved with
 // the rest of the sdk source.
