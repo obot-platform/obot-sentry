@@ -82,6 +82,8 @@ Claude Code reads only one managed settings source by default. If the device als
 
 With enforcement on, `hook-install` sets `"disableSideloadFlags": true` in Claude Code's managed settings file. Claude Code then refuses `--plugin-dir`, `--plugin-url`, `--agents`, `--mcp-config`, and the other ways to load a plugin for one session. Without this setting, a session plugin could pose as an installed plugin with the same name. `hook-install` and `hook-uninstall` never remove the setting, because the file does not record who set it. To allow those flags again, delete `disableSideloadFlags` from the managed settings file.
 
+For the same reason, `hook-install` also adds `{"source": "skills-dir"}` to `blockedMarketplaces` in that file, keeping any entries already there. This stops Claude Code from loading plugins from `.claude/skills/` folders, which `disableSideloadFlags` does not cover. Skills in those folders still load, and no marketplace is blocked. `hook-install` and `hook-uninstall` never remove the entry either. To allow those plugins again, delete it from the managed settings file.
+
 ### Turning enforcement off
 
 Set `EnforcementEnabled` to false, or run `hook-install --enforce=false`. The next hook run removes the enforcement hooks and keeps the audit hooks. A plain `hook-install` reads the configured value, so set it to false explicitly.
@@ -107,7 +109,7 @@ Obot Sentry writes to these files:
 | Cursor | `/Library/Application Support/Cursor/hooks.json` | `%ProgramData%\Cursor\hooks.json` |
 | Kiro | `~/.kiro/hooks/obot-sentry.json` | `%USERPROFILE%\.kiro\hooks\obot-sentry.json` |
 
-`hook-uninstall` does not delete files. It also leaves three settings that carry no marker, because their earlier values cannot be recovered: Codex's `[features]` pins, VS Code's `chat.hookFilesLocations` values, and Claude Code's `disableSideloadFlags`. Remove them by hand if you no longer want them.
+`hook-uninstall` does not delete files. It also leaves four settings that carry no marker, because their earlier values cannot be recovered: Codex's `[features]` pins, VS Code's `chat.hookFilesLocations` values, Claude Code's `disableSideloadFlags`, and the `skills-dir` entry in Claude Code's `blockedMarketplaces`. Remove them by hand if you no longer want them.
 
 ## MDM packaging
 

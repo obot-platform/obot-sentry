@@ -5,10 +5,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,11 +26,15 @@ const (
 	claudeMarketplaceCatalog  = ".claude-plugin/marketplace.json"
 	claudePluginManifest      = ".claude-plugin/plugin.json"
 	claudePluginRootVar       = "${CLAUDE_PLUGIN_ROOT}"
-	// maxClaudePluginInstalls bounds the installations considered per call, and
+	// claudeSyncedPluginsDir holds the plugins Claude Code syncs from the user's
+	// claude.ai account, under the configuration directory.
+	claudeSyncedPluginsDir = "synced"
+	// maxClaudePluginInstalls bounds the installations and synced copies
+	// considered per call, and the folders listed in each synced folder, and
 	// maxClaudePluginServerFiles the server files one manifest may name. Claude
-	// Code has neither bound, and a server a later file or installation defines
-	// can override one an earlier one does, so past either the plugin servers are
-	// reported incomplete rather than truncated.
+	// Code has none of these bounds, and a server a later file or copy defines
+	// can override one an earlier one does, so past any of them the plugin
+	// servers are reported incomplete rather than truncated.
 	maxClaudePluginInstalls    = 256
 	maxClaudePluginServerFiles = 16
 )
@@ -37,10 +44,11 @@ type claudePluginInstall struct {
 	InstallPath string
 }
 
-// claudePluginScopes returns one scope per plugin installation, all at rank:
-// peers, because which installation a session loads depends on settings the
-// resolver does not reproduce. Installations that define a server alike identify
-// it; ones that disagree leave it ambiguous.
+// claudePluginScopes returns one scope per plugin installation, and per copy of
+// the plugin synced from claude.ai (see claudeSyncedPluginScopes), all at rank:
+// peers, because which of them a session loads depends on settings the resolver
+// does not reproduce. Copies that define a server alike identify it; ones that
+// disagree leave it ambiguous.
 //
 // Every installation is a candidate, whatever its scope. A project- or
 // local-scoped one records the directory it was installed from, but Claude Code
@@ -66,18 +74,18 @@ func claudePluginScopes(ctx context.Context, loader *configLoader, configDir, se
 			res = loadUnusable
 		}
 	}
+	scopes := claudeSyncedPluginScopes(ctx, loader, configDir, server, rank, incomplete)
 	if res != loadOK || len(plugins) == 0 {
-		return []scope{{path: registryPath, key: "plugins", rank: rank, load: fixedServers(nil, res)}}
+		return append([]scope{{path: registryPath, key: "plugins", rank: rank, load: fixedServers(nil, res)}}, scopes...)
 	}
 
 	markets := claudeMarketplaces(ctx, loader, configDir)
-	var scopes []scope
 	for _, id := range slices.Sorted(maps.Keys(plugins)) {
 		name, market := id, ""
 		if at := strings.LastIndex(id, "@"); at > 0 {
 			name, market = id[:at], id[at+1:]
 		}
-		if !strings.HasPrefix(server, "plugin:"+name+":") {
+		if !claudeServerOfPlugin(server, name) {
 			continue
 		}
 		for _, install := range decodePluginInstalls(plugins[id]) {
@@ -104,6 +112,141 @@ func claudePluginScopes(ctx context.Context, loader *configLoader, configDir, se
 		}
 	}
 	return scopes
+}
+
+// claudeSyncedPluginScopes returns one scope per copy of the plugin that can
+// define server among those Claude Code syncs from the user's claude.ai account,
+// at rank alongside the installations.
+//
+// Claude Code keeps a synced plugin in its own folder under
+// <configDir>/plugins/synced/<org>_<account>/, and loads it as "<plugin>@synced"
+// with no installation; its servers report the same "plugin:<plugin>:<server>"
+// name and plugin source as an installed plugin's. A synced plugin is dropped
+// only when an enabled installed plugin has its name, so one runs in the place of
+// an installation that is disabled or was never enabled. A user can upload a
+// plugin of their own to their claude.ai account, so its contents are no more
+// trusted than an installation's. disableSideloadFlags does not stop it.
+// (Verified against Claude Code 2.1.332.)
+//
+// Which copy runs depends on which account is signed in and which plugins are
+// enabled, and settings can change the latter without the hook seeing it, so
+// every copy is a peer: copies that agree identify the server, and ones that
+// disagree leave it ambiguous. The copies are found generously, since one left
+// out could be the one running while one taken in needlessly can at worst leave
+// a server ambiguous:
+//
+//   - every account folder is read, not just the signed-in account's;
+//   - a copy is taken when either its plugin.json name or its folder name, less
+//     the "~g<n>" suffix Claude Code adds to a later generation of an item,
+//     names the plugin, though Claude Code goes by one of them.
+//
+// A name starting with "." is never a synced item: Claude Code keeps its staging,
+// trash and bookkeeping there.
+func claudeSyncedPluginScopes(ctx context.Context, loader *configLoader, configDir, server string, rank int, incomplete *bool) []scope {
+	root := filepath.Join(configDir, "plugins", claudeSyncedPluginsDir)
+	var scopes []scope
+	accounts, ok := claudeSyncedEntries(root, incomplete)
+	if !ok {
+		return nil
+	}
+	for _, account := range accounts {
+		dir := filepath.Join(root, account)
+		items, ok := claudeSyncedEntries(dir, incomplete)
+		if !ok {
+			return nil
+		}
+		for _, item := range items {
+			if ctx.Err() != nil {
+				return scopes
+			}
+			pluginDir := filepath.Join(dir, item)
+			plugin, named := claudeSyncedPluginName(ctx, loader, pluginDir)
+			if !named || !claudeServerOfPlugin(server, plugin) {
+				plugin = claudeSyncedGeneration.ReplaceAllString(item, "")
+				if !claudeServerOfPlugin(server, plugin) {
+					continue
+				}
+			}
+			if len(scopes) == maxClaudePluginInstalls {
+				*incomplete = true
+				return scopes
+			}
+			scopes = append(scopes, scope{
+				path: pluginDir,
+				key:  "synced plugin " + item,
+				rank: rank,
+				load: pluginServers(loader, plugin, pluginDir, claudeNoCatalog, incomplete),
+			})
+		}
+	}
+	return scopes
+}
+
+// claudeSyncedGeneration matches the suffix Claude Code adds to the folder of a
+// later generation of a synced item.
+var claudeSyncedGeneration = regexp.MustCompile(`~g[0-9]+$`)
+
+// claudeSyncedEntries lists the folders in dir, and links to folders, whose
+// names do not start with ".", sorted. A dir that does not exist, or is not a directory, holds none; one that
+// cannot be listed, or holds more than maxClaudePluginInstalls folders, leaves
+// the plugin servers incomplete, with ok false.
+func claudeSyncedEntries(dir string, incomplete *bool) (names []string, ok bool) {
+	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
+		return nil, true
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, true
+		}
+		*incomplete = true
+		return nil, false
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		if !entry.IsDir() {
+			// A link to a folder is taken too, in case Claude Code follows it.
+			info, err := os.Stat(filepath.Join(dir, entry.Name()))
+			if err != nil || !info.IsDir() {
+				continue
+			}
+		}
+		if len(names) == maxClaudePluginInstalls {
+			*incomplete = true
+			return nil, false
+		}
+		names = append(names, entry.Name())
+	}
+	return names, true
+}
+
+// claudeSyncedPluginName reads the name a synced plugin's plugin.json gives it.
+// named is false when the manifest is absent, gives no name, or cannot be read.
+func claudeSyncedPluginName(ctx context.Context, loader *configLoader, dir string) (name string, named bool) {
+	var raw json.RawMessage
+	if loader.loadStrictJSON(ctx, filepath.Join(dir, filepath.FromSlash(claudePluginManifest)), &raw, maxConfigBytes) != loadOK {
+		return "", false
+	}
+	manifest, ok := exactObject(raw)
+	if !ok {
+		return "", false
+	}
+	name, _, ok = exactString(manifest, "name")
+	return name, ok && name != ""
+}
+
+// claudeServerOfPlugin reports whether server, a "plugin:<plugin>:<server>" name,
+// is one plugin can define.
+func claudeServerOfPlugin(server, plugin string) bool {
+	return plugin != "" && strings.HasPrefix(server, "plugin:"+plugin+":")
+}
+
+// claudeNoCatalog is the marketplace catalog of a plugin that has none, such as a
+// synced one: only its own files define its servers.
+func claudeNoCatalog(context.Context) (map[string]json.RawMessage, loadResult) {
+	return nil, loadOK
 }
 
 // claudeMarketplaceSet is what known_marketplaces.json says about the

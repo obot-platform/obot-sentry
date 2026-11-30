@@ -3,6 +3,7 @@ package hookinstall
 import (
 	"bytes"
 	"fmt"
+	"slices"
 
 	"github.com/obot-platform/obot-sentry/pkg/enforce"
 	"github.com/obot-platform/obot-sentry/pkg/localagent"
@@ -215,6 +216,9 @@ func mergeClaude(existing []byte, exe, goos string, enforcing bool) (mergeOutcom
 	out, err := mergeJSONHook(existing, desired, func(obj *hujson.Object) (int, bool, error) {
 		if enforcing {
 			objectSetAll(obj, claudeDisableSideloadKey, hujson.Value{Value: hujson.Bool(true)})
+			if err := ensureMarketplaceBlocked(obj, claudeBlockedMarketplacesKey, claudeSkillsDirBlock); err != nil {
+				return 0, false, err
+			}
 		}
 		hooks, err := getOrCreateObjectMember(obj, "hooks")
 		if err != nil {
@@ -252,6 +256,60 @@ func mergeClaude(existing []byte, exe, goos string, enforcing bool) (mergeOutcom
 	})
 	out.removed = removedHooks
 	return out, err
+}
+
+// ensureMarketplaceBlocked makes every member of obj named key a list holding an
+// entry for want's source, appending want to a list that lacks one and keeping
+// every entry already there. A JSON object may repeat a key and Claude Code keeps
+// the last, so each occurrence is fixed. A member that is not a list is replaced
+// by a list of want alone: Claude Code ignores such a value (verified against
+// Claude Code 2.1.332), so nothing it honored is lost.
+func ensureMarketplaceBlocked(obj *hujson.Object, key string, want claudeMarketplaceSource) error {
+	entry, err := jsonValueFromGo(want)
+	if err != nil {
+		return err
+	}
+	found := false
+	for i := range obj.Members {
+		if memberName(obj.Members[i]) != key {
+			continue
+		}
+		found = true
+		arr, ok := asArray(&obj.Members[i].Value)
+		if !ok {
+			set := hujson.Value{Value: &hujson.Array{Elements: []hujson.Value{entry.Clone()}}}
+			set.BeforeExtra = cloneExtra(obj.Members[i].Value.BeforeExtra)
+			obj.Members[i].Value = set
+			continue
+		}
+		if !slices.ContainsFunc(arr.Elements, func(v hujson.Value) bool { return marketplaceSource(v) == want.Source }) {
+			arrayAppend(arr, entry.Clone())
+		}
+	}
+	if !found {
+		objectSet(obj, key, hujson.Value{Value: &hujson.Array{Elements: []hujson.Value{entry}}})
+	}
+	return nil
+}
+
+// marketplaceSource returns the source of a marketplace policy entry: its last
+// "source" member, as JSON.parse keeps, when that is a string.
+func marketplaceSource(v hujson.Value) string {
+	obj, ok := asObject(&v)
+	if !ok {
+		return ""
+	}
+	source := ""
+	for _, m := range obj.Members {
+		if memberName(m) != "source" {
+			continue
+		}
+		source = ""
+		if lit, ok := m.Value.Value.(hujson.Literal); ok && lit.Kind() == '"' {
+			source = lit.String()
+		}
+	}
+	return source
 }
 
 // mergeCursor converges Cursor's hooks.json: direct command entries in each

@@ -50,8 +50,16 @@ type claudeHooks struct {
 
 type claudeDocument struct {
 	// DisableSideloadFlags is set with enforcement; see claudeDisableSideloadKey.
-	DisableSideloadFlags bool        `json:"disableSideloadFlags,omitempty"`
-	Hooks                claudeHooks `json:"hooks"`
+	DisableSideloadFlags bool `json:"disableSideloadFlags,omitempty"`
+	// BlockedMarketplaces carries claudeSkillsDirBlock with enforcement; see
+	// claudeBlockedMarketplacesKey.
+	BlockedMarketplaces []claudeMarketplaceSource `json:"blockedMarketplaces,omitempty"`
+	Hooks               claudeHooks               `json:"hooks"`
+}
+
+// claudeMarketplaceSource is one entry of a Claude Code marketplace policy list.
+type claudeMarketplaceSource struct {
+	Source string `json:"source"`
 }
 
 // An enforcing install turns on Claude Code's disableSideloadFlags managed
@@ -69,6 +77,25 @@ type claudeDocument struct {
 // obot-sentry or an administrator set it; the README tells administrators to
 // delete the key to allow those flags again.
 const claudeDisableSideloadKey = enforce.ClaudeDisableSideloadKey
+
+// An enforcing install also adds {"source":"skills-dir"} to Claude Code's
+// managed blockedMarketplaces list, which turns off the plugins Claude Code
+// auto-loads from .claude/skills/ folders, in the user's configuration directory
+// and in the project. disableSideloadFlags does not reach them, and such a plugin
+// reports the same MCP server name and source as an installed plugin and runs in
+// its place when the installed one is not enabled, so the enforcement hook
+// resolves plugin servers only while the scan is off (see
+// enforce.ClaudeSkillsDirSource). The entry blocks nothing else: skills in those
+// folders still load as skills, and marketplaces are not otherwise restricted.
+//
+// The entry is added to whatever list an administrator set, never replacing it.
+// A value that is not a list is replaced, since Claude Code ignores it. As with
+// disableSideloadFlags, neither an audit-only run nor an uninstall removes the
+// entry, since nothing records whether obot-sentry or an administrator added it.
+const claudeBlockedMarketplacesKey = enforce.ClaudeBlockedMarketplacesKey
+
+// claudeSkillsDirBlock is the blockedMarketplaces entry an enforcing install adds.
+var claudeSkillsDirBlock = claudeMarketplaceSource{Source: enforce.ClaudeSkillsDirSource}
 
 func desiredClaude(exe, goos string, enforcing bool) claudeDocument {
 	matcherGroup := func(command, status string) claudeMatcherGroup {
@@ -96,6 +123,9 @@ func desiredClaude(exe, goos string, enforcing bool) claudeDocument {
 		PostToolUse:        audit(phasePostTool, statusMessagePostTool),
 		PostToolUseFailure: audit(phaseFailure, claudeStatusFailure),
 	}}
+	if enforcing {
+		doc.BlockedMarketplaces = []claudeMarketplaceSource{claudeSkillsDirBlock}
+	}
 	for _, event := range preToolEvents(localagent.ClaudeCode, enforcing) {
 		doc.Hooks.PreToolUse = append(doc.Hooks.PreToolUse, matcherGroup(
 			hookCommand(exe, goos, localagent.ClaudeCode, enforceCommandArgs(localagent.ClaudeCode, event)),

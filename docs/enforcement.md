@@ -68,7 +68,7 @@ Claude Code's hook payload has an `mcp_server` field with the server's config ke
 | `user` | `mcpServers` in `.claude.json` |
 | `local` | The project's entry in `.claude.json`, keyed by the git root or by a linked worktree's main checkout |
 | `project` | Every `.mcp.json` from the session's start folder upward, where a deeper file wins |
-| `plugin` | The installed plugins in `plugins/installed_plugins.json` |
+| `plugin` | The installed plugins in `plugins/installed_plugins.json`, and the plugins synced from claude.ai in `plugins/synced` |
 | `enterprise` | `managed-mcp.json` |
 | `managed` | `managedMcpServers` in the managed settings files |
 | `claudeai` | Nothing. The connector's display name is its identity. |
@@ -86,9 +86,11 @@ The hook leaves these servers unresolved, so their calls are blocked:
 
 ### Plugins
 
-The hook resolves plugin servers only while the managed settings set `disableSideloadFlags`. Otherwise a plugin loaded for one session could pose as an installed plugin with the same name.
+The hook resolves plugin servers only while the managed settings files set `disableSideloadFlags` and turn off plugins from `.claude/skills/` folders. An enforcing `hook-install` sets both. Otherwise a plugin loaded for one session, or one in a `.claude/skills/` folder, could pose as an installed plugin with the same name. The `.claude/skills/` plugins are off when `blockedMarketplaces` has an entry with `"source": "skills-dir"`, or when `strictKnownMarketplaces` is set and has none. Claude Code combines each list across `managed-settings.json` and its drop-ins, so an entry in any of those files counts.
 
 Every installation of a plugin counts, whatever its scope. Claude Code loads a plugin installed for one project in any session whose settings enable it, so one project's committed settings can enable another project's installation. If installations define the server differently, the hook leaves it unresolved.
+
+Plugins synced from the user's claude.ai account count too. Claude Code keeps them in `plugins/synced/<org>_<account>/`, and loads one in place of an installed plugin with the same name when the installed plugin is not enabled. A user can upload their own plugin to their account. The hook reads every synced copy, from every account's folder, whose `plugin.json` name or folder name matches the plugin, and treats it like another installation: if a synced copy and an installation define the server differently, the hook leaves it unresolved.
 
 A plugin's servers come from its `.mcp.json` and from `mcpServers` in its `.claude-plugin/plugin.json`. A plugin with no `plugin.json` uses its marketplace entry as its manifest. The hook then also reads the entry's `mcpServers` from Claude Code's copy of `marketplace.json` under `plugins/marketplaces`, and those servers override the plugin's `.mcp.json`. A plugin from a marketplace added from a local folder or catalog file is read from that folder, which is where Claude Code loads it.
 
