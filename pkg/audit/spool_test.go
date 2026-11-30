@@ -11,20 +11,25 @@ import (
 	"github.com/obot-platform/obot/apiclient/types"
 )
 
+// steppingClock returns a clock that reads a millisecond later each time.
+// Spool files sort by their creation time, and Windows' clock is coarse enough
+// that back-to-back enqueues can read the same time, which leaves their order
+// to the random name suffix.
+func steppingClock() func() time.Time {
+	clock := time.Now()
+	return func() time.Time {
+		clock = clock.Add(time.Millisecond)
+		return clock
+	}
+}
+
 func TestSpoolStoresPlaintextAndDrainsOldestEntries(t *testing.T) {
 	dir := t.TempDir()
-	// Every reading is a millisecond later than the last. Two back-to-back
-	// enqueues can read the same wall-clock time from time.Now, Windows' clock
-	// being coarse, and their order is then left to the random name suffix.
-	clock := time.Now()
 	spool := &Spool{
 		Dir:      dir + "/spool",
 		MaxBytes: 50 * 1024 * 1024,
 		MaxAge:   time.Hour,
-		Now: func() time.Time {
-			clock = clock.Add(time.Millisecond)
-			return clock
-		},
+		Now:      steppingClock(),
 	}
 	first := []types.LocalAgentToolCallAuditLogInput{validSpoolLog("first")}
 	second := []types.LocalAgentToolCallAuditLogInput{validSpoolLog("second")}
@@ -183,7 +188,7 @@ func TestSpoolEvictsOldestWhenOverMaxBytes(t *testing.T) {
 	dir := t.TempDir()
 	// MaxBytes disabled while seeding so all three files persist. Equal-length
 	// idempotency keys keep the spooled files the same size.
-	spool := &Spool{Dir: dir + "/spool", MaxBytes: 0, MaxAge: time.Hour}
+	spool := &Spool{Dir: dir + "/spool", MaxBytes: 0, MaxAge: time.Hour, Now: steppingClock()}
 	for _, id := range []string{"id1", "id2", "id3"} {
 		if err := spool.Enqueue([]types.LocalAgentToolCallAuditLogInput{validSpoolLog(id)}); err != nil {
 			t.Fatalf("enqueue %s: %v", id, err)
