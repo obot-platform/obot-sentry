@@ -70,7 +70,7 @@ Claude Code's hook payload has an `mcp_server` field with the server's config ke
 | `project` | Every `.mcp.json` from the session's start folder upward, where a deeper file wins |
 | `plugin` | The installed plugins in `plugins/installed_plugins.json` |
 | `enterprise` | `managed-mcp.json` |
-| `managed` | `managedMcpServers` in the managed settings files. The hook does not read a policy helper, server-managed settings or the MDM policy. It blocks a server that only one of those delivers. If one of them also defines a server the file defines, the hook checks the file's definition while Claude Code runs the other. See [Limits](../README.md#limits). |
+| `managed` | `managedMcpServers` in the managed settings files. The hook does not read a policy helper, server-managed settings or the MDM policy. It blocks a server that only one of those delivers. If one of them also defines a server that the managed settings files define, the hook checks the files' definition while Claude Code runs the other. See [Limits](../README.md#limits). |
 | `claudeai` | Nothing. The connector's display name is its identity. |
 
 If `~/.claude/.config.json` exists, Claude Code reads `user` and `local` servers from it instead of `.claude.json`, and so does the hook.
