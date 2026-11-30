@@ -78,18 +78,18 @@ Kiro's hook file is in the user's home folder, so the user can delete it. The ho
 
 Kiro runs no hooks in a workspace the user has not trusted or in a window with no folder open. A folder trusted after Kiro starts runs no hooks until Kiro restarts ([kirodotdev/Kiro#11884](https://github.com/kirodotdev/Kiro/issues/11884)). The Kiro CLI runs hooks only on its v3 agent engine. Recent CLI versions use v3 for interactive sessions by default. They use v2 for `--no-interactive` or piped sessions, when resuming a v2 session, or when the user chooses it with `--v2` or the `chat.agentEngine` setting. obot-sentry does not change the engine setting.
 
-Claude Code reads only one managed settings source by default. If the device also receives Claude Code server-managed settings or an MDM policy, Claude Code ignores the managed settings file. That turns off enforcement and `disableSideloadFlags` along with the hooks. The MDM policy is the `com.anthropic.claudecode` preference domain on macOS and `HKLM\SOFTWARE\Policies\ClaudeCode` on Windows. `hook-install` does not detect this and still reports success.
-
-Claude Code ranks its managed sources in this order:
+Claude Code ranks its managed settings sources in this order:
 
 1. A policy helper
 2. Server-managed settings
-3. The MDM policy
+3. The MDM policy: the `com.anthropic.claudecode` preference domain on macOS, or `HKLM\SOFTWARE\Policies\ClaudeCode` on Windows
 4. The managed settings file that `hook-install` writes, and its `managed-settings.d` folder
 
-The highest source that contains any setting is the only one used. An empty MDM profile does not count, but a profile with a single unrelated setting does. If you deploy a higher source, set `"managedSourcesBehavior": "merge"` in the highest one. Claude Code then merges every source, and a lower source's `disableSideloadFlags: true` cannot be turned off by a higher one. Without `merge`, `managedMcpServers` defined in the file are ignored too, and the hook blocks calls to servers delivered only by the higher source.
+By default, Claude Code uses only the highest source that contains a setting other than `managedSourcesBehavior`. If that source is not the managed settings file, Claude Code ignores the file. The hooks, `disableSideloadFlags` and the file's `managedMcpServers` then have no effect. `hook-install` does not detect this and still reports success.
 
-Server-managed settings follow the claude.ai organization a user signs in to, so a user could sign in to an organization whose settings shadow the file. Set `forceLoginOrgUUID` in the managed settings so users can sign in only to organizations whose server-managed settings you control. The Windows order and how settings from a disallowed organization are handled were read from Claude Code's code and have not been tested.
+If you deploy server-managed settings or an MDM policy, set `"managedSourcesBehavior": "merge"` in the highest source that contains other settings. Claude Code then merges every source. A higher source cannot turn off the file's `disableSideloadFlags`. The hook still reads only the file, so it blocks calls to servers that only a higher source delivers. If a higher source and the file define a server with the same name, Claude Code runs the higher source's definition, but the hook checks the file's.
+
+Server-managed settings follow the claude.ai organization a user signs in to. A user could sign in to an organization whose settings shadow the file. `forceLoginOrgUUID` limits which organizations users can sign in to. Set it in the highest source you deploy, or in the file alongside `merge`. Its effect on another organization's settings has not been verified, and neither has the Windows behavior.
 
 With enforcement on, `hook-install` sets `"disableSideloadFlags": true` in Claude Code's managed settings file. Claude Code then refuses `--plugin-dir`, `--plugin-url`, `--agents`, `--mcp-config`, and the other ways to load a plugin for one session. Without this setting, a session plugin could pose as an installed plugin with the same name. `hook-install` and `hook-uninstall` never remove the setting, because the file does not record who set it. To allow those flags again, delete `disableSideloadFlags` from the managed settings file.
 
