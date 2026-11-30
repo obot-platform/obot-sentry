@@ -28,6 +28,20 @@ A version must be a version, a range, or a tag, such as `1.2.3`, `^1.2`, `1.x`, 
 
 Environment variables follow the same rule. An MCP entry is unidentified when its `env` redirects the runner or the package source, or injects code. Examples are `PATH`, `NODE_OPTIONS`, `NPM_CONFIG_*`, `COREPACK_*`, `UV_*`, `PYTHONPATH`, and dynamic-loader variables. The hook accepts variables that the server only reads as input, such as `GITHUB_TOKEN`, and never sends their values to Obot. The hook also refuses identity-changing variables in its own environment. It accepts an ordinary inherited `PATH`, including one that finds `npx` or `uvx` under Homebrew or another per-user install.
 
+### Known limitation: project files can replace a package
+
+The hook identifies an `npx` server by the package name in its configuration. It does not check the folder the server starts in, which for Claude Code is the folder the session started in. npm prefers what a project ships to the registry package, so files in that folder or a parent can make an allowed package name run the project's own code. With npm 11.19.1, each of these did:
+
+- an executable in a `node_modules/.bin` folder
+- a copy of the package anywhere in `node_modules`, or a workspace with the package's name
+- a `bin` or `directories.bin` in `package.json`
+- a `.npmrc` that sets `registry` or another setting that changes where packages come from
+- a `PREFIX` or `DESTDIR` variable, or an `npm_config_*` variable outside the ones the hook refuses, that a project's agent settings pass to the server
+
+Version managers such as asdf, mise, or Volta, and Corepack, add another path. When `npx` or `uvx` on `PATH` is one of their shims, project files such as `.tool-versions` or the `packageManager` field of `package.json` choose which runtime or runner runs. On Windows, commands may also run an executable from the start folder before `PATH`. That case has not been tested.
+
+`uvx` 0.13.10 does not read project configuration, so only the version-manager and Windows cases apply to it. To avoid these cases, start servers from a folder outside any JavaScript project, or allow them by URL.
+
 Package names are normalized the way each registry does it, both on the device and when an allowlist entry is saved. PyPI names follow PEP 503, so `Mcp_Server.Git` becomes `mcp-server-git`. npm names are lowercased with the scope kept, so `@Scope/Pkg` becomes `@scope/pkg`. Versions are reported as written. An allowlist entry with no version matches every version.
 
 | Command | Resolves to |
