@@ -250,12 +250,12 @@ func enforcementURL(raw string) (string, bool) {
 // repositories — so a name added on one side has to be added on the other by hand.
 //
 // Claude Code is the only agent here, and it is the only one where name-based
-// matching is sound: it publishes a hardcoded list and will not let a configured
-// server take one of those names (it refuses any whose tool namespace matches
-// one, verified against Claude Code 2.1.311), so a built-in name can never also
-// be a configuration key. resolveClaudeCode checks claudeBuiltinSources, which
-// holds the same names, before reading anything, by exact name and the one source
-// each built-in reports. The Claude desktop app's built-ins are not here: they
+// matching is sound: it publishes a hardcoded list and refuses any non-SDK
+// configured server whose tool namespace matches one (verified against Claude
+// Code 2.1.311). An SDK server can take one of the names, but it reports source
+// sdk, so the source must match too. resolveClaudeCode checks
+// claudeBuiltinSources, which holds the same names, before reading anything, by
+// exact name and the one source each built-in reports. The Claude desktop app's built-ins are not here: they
 // arrive as SDK servers, which any Agent SDK app can register under the same
 // names (see claudeBuiltinSources).
 //

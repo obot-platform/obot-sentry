@@ -152,7 +152,7 @@ func TestClaudeCodeBuiltinServerIsReportedByName(t *testing.T) {
 	// The desktop app's servers arrive as SDK servers, which any Agent SDK app can
 	// register under the same names, so they are not built-ins.
 	for _, name := range []string{"Claude Preview", "Claude Browser", "workspace", "Claude in Chrome"} {
-		assertUnresolved(t, Resolve(f.Env, claudeCodeReq("sdk", name, f.path("proj"))), "cannot be verified")
+		assertUnresolved(t, Resolve(f.Env, claudeCodeReq("sdk", name, f.path("proj"))), "cannot tell which app registered this one")
 	}
 	f.write(f.homePath(".claude.json"), `{"mcpServers":{"Claude Preview":{"type":"http","url":"https://user.example.com/mcp"}}}`)
 	assertURL(t, Resolve(f.Env, claudeCodeReq(claudeSourceUser, "Claude Preview", f.path("proj"))), "https://user.example.com/mcp")
