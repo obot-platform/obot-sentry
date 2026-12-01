@@ -149,12 +149,18 @@ func TestClaudeCodeBuiltinServerIsReportedByName(t *testing.T) {
 		{"sdk", "Claude_Browser", "the SDK host"},
 		{"sdk", "Claude in Chrome", "the SDK host"},
 		{"sdk", "claude_in_chrome", "the SDK host"},
+		{"dynamic", "terminal", "--mcp-config"},
+		{"sdk", "ccd_unknown", "the SDK host"},
 		{"newscope", "Claude Preview", "does not recognize"},
 	} {
 		assertUnresolved(t, Resolve(f.Env, claudeCodeReq(tc.source, tc.name, f.path("proj"))), tc.reason)
 	}
 	f.write(f.homePath(".claude.json"), `{"mcpServers":{"Claude Preview":{"type":"http","url":"https://user.example.com/mcp"}}}`)
 	assertURL(t, Resolve(f.Env, claudeCodeReq(claudeSourceUser, "Claude Preview", f.path("proj"))), "https://user.example.com/mcp")
+
+	// Claude Code does not reserve the desktop app's other names.
+	f.write(f.homePath(".claude.json"), `{"mcpServers":{"terminal":{"type":"http","url":"https://terminal.example.com/mcp"}}}`)
+	assertURL(t, Resolve(f.Env, claudeCodeReq(claudeSourceUser, "terminal", f.path("proj"))), "https://terminal.example.com/mcp")
 }
 
 // TestClaudeCodeBuiltinSourcesMatchTheBuiltinTable keeps the per-source table in

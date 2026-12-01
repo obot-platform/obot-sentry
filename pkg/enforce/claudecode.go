@@ -307,20 +307,42 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 // claudeBuiltinSources maps each of Claude Code's built-in MCP servers, by its
 // exact name, to the sources it is reported from. Claude Code registers
 // computer-use and claude-in-chrome in the dynamic scope. The Claude desktop app
-// (checked in 7.37095.0) registers claude-in-chrome, computer-use, Claude
-// Browser and workspace as SDK servers; Claude Preview is an earlier name for
-// Claude Browser. Claude Code refuses these names for every server that is not
-// an SDK server, but any Agent SDK app can register an SDK server under them,
-// and the hook cannot tell it apart from the desktop app.
+// registers the rest, and its own computer-use and claude-in-chrome, as SDK
+// servers; the payloads were captured from Claude Desktop 7.37095.0, except
+// computer-use, workspace and the Android emulator, which come from its code.
+// Claude Preview is an earlier name for Claude Browser.
+//
+// Any Agent SDK app can register an SDK server under one of these names, and the
+// hook cannot tell it apart from the desktop app. A configured server with one
+// of the names that Claude Code does not reserve, such as terminal, is reported
+// under its own scope and resolved from its configuration.
 //
 // The names are builtinAgentMCPServers' Claude Code entries, which must agree
 // with obot.
 var claudeBuiltinSources = map[string][]string{
 	"computer-use":     {"dynamic", "sdk"},
 	"claude-in-chrome": {"dynamic", "sdk"},
-	"Claude Browser":   {"sdk"},
-	"Claude Preview":   {"sdk"},
-	"workspace":        {"sdk"},
+
+	"Claude Browser":               {"sdk"},
+	"Claude Preview":               {"sdk"},
+	"Claude Code iOS Simulator":    {"sdk"},
+	"Claude Code Android Emulator": {"sdk"},
+	"workspace":                    {"sdk"},
+	"terminal":                     {"sdk"},
+	"visualize":                    {"sdk"},
+	"mcp-registry":                 {"sdk"},
+	"scheduled-tasks":              {"sdk"},
+	"ccd_connectors":               {"sdk"},
+	"ccd_directory":                {"sdk"},
+	"ccd_host":                     {"sdk"},
+	"ccd_pr":                       {"sdk"},
+	"ccd_session":                  {"sdk"},
+	"ccd_session_mgmt":             {"sdk"},
+	"ccd_settings":                 {"sdk"},
+	"ccd_sidebar":                  {"sdk"},
+	"ccd_turn":                     {"sdk"},
+	"ccd_view":                     {"sdk"},
+	"ccd_window":                   {"sdk"},
 }
 
 // claudeResolveIn resolves the server in one source's scopes.

@@ -123,6 +123,7 @@ If `~/.claude/.config.json` exists, Claude Code reads `user` and `local` servers
 The hook leaves these servers unresolved, so their calls are blocked:
 
 - Servers from `--mcp-config`, the Agent SDK, or an agent definition, whose sources are `dynamic`, `sdk`, and `agent`. Claude Code's [built-in servers](#built-in-servers) are the exception.
+- [claude.ai connectors in the Claude desktop app](#claudeai-connectors-in-the-desktop-app).
 - Every MCP call from a Claude Code release before 2.1.274, which is the first to send `mcp_server`.
 - `local` and `project` servers when the hook runs without `CLAUDE_PROJECT_DIR`.
 - A server whose file Claude Code may have loaded but the hook cannot decode, such as a file nested more than 10000 levels deep or a `.mcp.json` that is not an object. The hook does not let another file answer for it.
@@ -131,13 +132,25 @@ The hook leaves these servers unresolved, so their calls are blocked:
 
 ### Built-in servers
 
-Claude Code has two built-in MCP servers, `computer-use` and `claude-in-chrome`, and its hook payload gives them the source `dynamic`. The Claude desktop app runs its own `computer-use`, `claude-in-chrome`, `Claude Browser`, and `workspace` servers, and the payload gives them the source `sdk`. Earlier releases of the desktop app called `Claude Browser` `Claude Preview`. The hook sends Obot a call to a built-in server with the server's name and no URL or package.
+Claude Code has two built-in MCP servers, `computer-use` and `claude-in-chrome`, and its hook payload gives them the source `dynamic`.
 
-Obot allows these calls only when the allowlist has "All built-in agent MCP servers" turned on. An allowlist entry for a URL, package, hostname, or connector cannot match a built-in server. The toggle allows every built-in server or none of them.
+The Claude desktop app runs its own MCP servers in its Claude Code sessions, and the payload gives them the source `sdk`. The hook treats these desktop servers as built-in:
 
-The desktop app also runs other servers of its own, such as `terminal`, `visualize`, and the `ccd_` servers. The hook does not treat them as built-in, so it blocks their calls even with the toggle on.
+- `computer-use` and `claude-in-chrome`
+- `Claude Browser`, which earlier releases called `Claude Preview`
+- `Claude Code iOS Simulator` and `Claude Code Android Emulator`
+- `workspace`, `terminal`, `visualize`, `mcp-registry`, and `scheduled-tasks`
+- `ccd_connectors`, `ccd_directory`, `ccd_host`, `ccd_pr`, `ccd_session`, `ccd_session_mgmt`, `ccd_settings`, `ccd_sidebar`, `ccd_turn`, `ccd_view`, and `ccd_window`
 
-Claude Code refuses the built-in names for every server except an SDK server. A stdio or HTTP server in a configuration file or in `--mcp-config` cannot use them. An Agent SDK app passes its servers to Claude Code as SDK servers. So any Agent SDK app can register a server under a built-in name. The hook cannot tell that server apart from the desktop app's server. It reports the server as built-in, so the toggle allows its calls. Leave the toggle off if users run Agent SDK apps that you do not trust.
+The hook sends Obot a call to a built-in server with the server's name and no URL or package. Obot allows these calls only when the allowlist has "All built-in agent MCP servers" turned on. An allowlist entry for a URL, package, hostname, or connector cannot match a built-in server. The toggle allows every built-in server or none of them. The hook blocks a desktop server that is not on this list, such as one added in a later release.
+
+Claude Code refuses `computer-use`, `claude-in-chrome`, `Claude Browser`, `Claude Preview`, and `workspace` for every server except an SDK server. Claude Code accepts the other names for any server. A server named `terminal` in a configuration file still has that file's scope as its source, so the hook resolves it from the file like any other server.
+
+An Agent SDK app passes its servers to Claude Code as SDK servers. So any Agent SDK app can register a server under one of these names. The hook cannot tell that server apart from the desktop app's server. It reports the server as built-in, so the toggle allows its calls. Leave the toggle off if users run Agent SDK apps that you do not trust.
+
+### claude.ai connectors in the desktop app
+
+In the Claude desktop app, a claude.ai connector reaches Claude Code as an SDK server named by a UUID, not as a `claudeai` server with the connector's name. The hook cannot identify the connector, so it blocks its calls, and a connector allowlist entry cannot allow them. In the Claude Code CLI, the payload gives the same connectors the source `claudeai`, and a connector allowlist entry matches them.
 
 ### Plugins
 

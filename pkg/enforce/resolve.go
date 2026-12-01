@@ -249,12 +249,10 @@ func enforcementURL(raw string) (string, bool) {
 // here enforces that agreement — there is no lockstep test across the two
 // repositories — so a name added on one side has to be added on the other by hand.
 //
-// Claude Code is the only agent here, and it is the only one where name-based
-// matching is sound: it publishes a hardcoded list and will not let a configured
-// server take one of those names unless it is an SDK server (verified against
-// Claude Code 2.1.332), so a built-in name can never also be a configuration key.
-// resolveClaudeCode checks it before reading anything, by exact name and the
-// sources each built-in is reported from (see claudeBuiltinSources).
+// Claude Code is the only agent here. resolveClaudeCode checks a name before
+// reading anything, by exact name and the sources each built-in is reported
+// from (see claudeBuiltinSources), so a configured server that shares a name is
+// still resolved from its configuration.
 //
 // Codex's built-ins are not here, because Codex does let a configured server
 // take a built-in name, and Codex Desktop itself configures node_repl. They are
@@ -264,11 +262,28 @@ func enforcementURL(raw string) (string, bool) {
 // codexBuiltinMCPServers.
 var builtinAgentMCPServers = map[localagent.Agent]map[string]struct{}{
 	localagent.ClaudeCode: {
-		"workspace":        {},
-		"claude-in-chrome": {},
-		"computer-use":     {},
-		"Claude Preview":   {},
-		"Claude Browser":   {},
+		"computer-use":                 {},
+		"claude-in-chrome":             {},
+		"Claude Browser":               {},
+		"Claude Preview":               {},
+		"Claude Code iOS Simulator":    {},
+		"Claude Code Android Emulator": {},
+		"workspace":                    {},
+		"terminal":                     {},
+		"visualize":                    {},
+		"mcp-registry":                 {},
+		"scheduled-tasks":              {},
+		"ccd_connectors":               {},
+		"ccd_directory":                {},
+		"ccd_host":                     {},
+		"ccd_pr":                       {},
+		"ccd_session":                  {},
+		"ccd_session_mgmt":             {},
+		"ccd_settings":                 {},
+		"ccd_sidebar":                  {},
+		"ccd_turn":                     {},
+		"ccd_view":                     {},
+		"ccd_window":                   {},
 	},
 }
 
