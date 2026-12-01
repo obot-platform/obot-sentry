@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +29,11 @@ import (
 // field by field.
 const claudeEnforceDarwinGolden = `{
   "disableSideloadFlags": true,
+  "blockedMarketplaces": [
+    {
+      "source": "skills-dir"
+    }
+  ],
   "hooks": {
     "PostToolUse": [
       {
@@ -384,6 +390,89 @@ func TestEnforceDisablesClaudeSideloading(t *testing.T) {
 	}
 	if got := sideload(t, fresh.data); got != nil {
 		t.Errorf("an audit-only install set %s to %v", claudeDisableSideloadKey, got)
+	}
+}
+
+// TestEnforceBlocksClaudeSkillsDirPlugins covers the skills-dir entry an
+// enforcing run adds to the managed blockedMarketplaces list.
+func TestEnforceBlocksClaudeSkillsDirPlugins(t *testing.T) {
+	d := destFor(t, localagent.ClaudeCode, FormatJSON)
+	blocked := func(t *testing.T, data []byte) any {
+		t.Helper()
+		var doc map[string]any
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatalf("written document: %v\n%s", err, data)
+		}
+		return doc[claudeBlockedMarketplacesKey]
+	}
+	skillsDir := map[string]any{"source": "skills-dir"}
+	admin := map[string]any{"source": "github", "repo": "o/r"}
+
+	for _, tc := range []struct {
+		name, existing string
+		want           []any
+	}{
+		{"fresh install", ``, []any{skillsDir}},
+		{"absent", `{"model":"opus","hooks":{}}`, []any{skillsDir}},
+		{"empty list", `{"blockedMarketplaces":[]}`, []any{skillsDir}},
+		{"administrator's list", `{"blockedMarketplaces":[{"source":"github","repo":"o/r"}]}`, []any{admin, skillsDir}},
+		{"already present", `{"blockedMarketplaces":[{"source":"skills-dir"},{"source":"github","repo":"o/r"}]}`, []any{skillsDir, admin}},
+		{"present with other fields", `{"blockedMarketplaces":[{"source":"skills-dir","note":"admin"}]}`, []any{map[string]any{"source": "skills-dir", "note": "admin"}}},
+		{"other case is not the entry", `{"blockedMarketplaces":[{"source":"Skills-dir"}]}`, []any{map[string]any{"source": "Skills-dir"}, skillsDir}},
+		{"not a list", `{"blockedMarketplaces":"skills-dir"}`, []any{skillsDir}},
+		{"repeated key", `{"blockedMarketplaces":[{"source":"skills-dir"}],"blockedMarketplaces":[{"source":"github","repo":"o/r"}]}`, []any{admin, skillsDir}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var existing []byte
+			if tc.existing != "" {
+				existing = []byte(tc.existing)
+			}
+			out, err := mergeConfig(d, existing, macExe, "darwin", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := blocked(t, out.data); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s = %v, want %v:\n%s", claudeBlockedMarketplacesKey, got, tc.want, out.data)
+			}
+			if tc.name == "repeated key" && strings.Count(string(out.data), `"skills-dir"`) != 2 {
+				t.Errorf("the entry was not added to every occurrence of the key:\n%s", out.data)
+			}
+			again, err := mergeConfig(d, out.data, macExe, "darwin", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if again.write {
+				t.Errorf("a second enforcing run changed the file:\n%s", again.data)
+			}
+		})
+	}
+
+	installed, err := mergeConfig(d, nil, macExe, "darwin", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removed := strings.Replace(string(installed.data), `"source": "skills-dir"`, `"source": "github", "repo": "o/r"`, 1)
+	restored, err := mergeConfig(d, []byte(removed), macExe, "darwin", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored.write || !reflect.DeepEqual(blocked(t, restored.data), []any{admin, skillsDir}) {
+		t.Errorf("a removed entry was not restored (write=%v):\n%s", restored.write, restored.data)
+	}
+
+	audit, err := mergeConfig(d, installed.data, macExe, "darwin", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := blocked(t, audit.data); !reflect.DeepEqual(got, []any{skillsDir}) {
+		t.Errorf("an audit-only run changed %s to %v", claudeBlockedMarketplacesKey, got)
+	}
+	fresh, err := mergeConfig(d, nil, macExe, "darwin", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := blocked(t, fresh.data); got != nil {
+		t.Errorf("an audit-only install set %s to %v", claudeBlockedMarketplacesKey, got)
 	}
 }
 

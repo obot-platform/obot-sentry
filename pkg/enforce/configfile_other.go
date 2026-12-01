@@ -9,3 +9,5 @@ import "os"
 func openConfigFilePlatform(path string) (*os.File, error) {
 	return os.Open(path)
 }
+
+func hasWindowsSpecialNamespace(string) bool { return false }

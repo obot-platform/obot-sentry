@@ -20,7 +20,12 @@ import (
 	"github.com/spf13/cobra"
 )
 
-const enforceHookBudget = 5 * time.Second
+// enforceHookBudget and enforceHookGrace are variables so tests can shorten them.
+var enforceHookBudget = 5 * time.Second
+
+// enforceHookGrace is how long past the budget the hook waits before it blocks
+// the call by exit status.
+var enforceHookGrace = 2 * time.Second
 
 // newEnforceEnv builds the machine context the resolvers read. It is a variable
 // only so tests can point the resolvers at a fixture home directory: production
@@ -90,30 +95,56 @@ func (e *Enforce) Run(cmd *cobra.Command, _ []string) error {
 		return &ExitCodeError{Code: 2, Err: errors.New("--managed-by must be empty or obot-sentry")}
 	}
 
-	input, closeInput, err := openEnforceInput(e.input)
-	if err != nil {
-		// Fail closed with no protocol channel available: nothing about the
-		// invocation is usable yet, not even which agent is waiting on stdout.
-		return &ExitCodeError{Code: 2, Err: err}
-	}
-	defer closeInput()
-
-	env, envErr := newEnforceEnv()
-
-	ctx, cancel := context.WithTimeout(cmd.Context(), enforceHookBudget)
+	// The watchdog covers everything that can block, including a single system call
+	// that ignores ctx. Without it the agent's own hook timeout applies, which may
+	// let the call run. The deadline and the watchdog share one start time.
+	budget, grace := enforceHookBudget, enforceHookGrace
+	start := time.Now()
+	ctx, cancel := context.WithDeadline(cmd.Context(), start.Add(budget))
 	defer cancel()
+	watchdog := time.NewTimer(time.Until(start.Add(budget + grace)))
+	defer watchdog.Stop()
 
-	result := enforce.Run(ctx, enforce.Options{
-		Env:             env,
-		Agent:           e.agent,
-		Event:           e.event,
-		Input:           input,
-		Stdout:          cmd.OutOrStdout(),
-		Stderr:          cmd.ErrOrStderr(),
-		Decide:          e.decider(envErr),
-		PrintNormalized: e.printNormalized,
-		DryRun:          e.dryRun,
-	})
+	type outcome struct {
+		result enforce.Result
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		input, closeInput, err := openEnforceInput(e.input)
+		if err != nil {
+			// Fail closed with no protocol channel available: nothing about the
+			// invocation is usable yet, not even which agent is waiting on stdout.
+			done <- outcome{err: &ExitCodeError{Code: 2, Err: err}}
+			return
+		}
+		defer closeInput()
+
+		env, envErr := newEnforceEnv()
+
+		done <- outcome{result: enforce.Run(ctx, enforce.Options{
+			Env:             env,
+			Agent:           e.agent,
+			Event:           e.event,
+			Input:           input,
+			Stdout:          cmd.OutOrStdout(),
+			Stderr:          cmd.ErrOrStderr(),
+			Decide:          e.decider(envErr),
+			PrintNormalized: e.printNormalized,
+			DryRun:          e.dryRun,
+		})}
+	}()
+	var result enforce.Result
+	select {
+	case o := <-done:
+		if o.err != nil {
+			return o.err
+		}
+		result = o.result
+	case <-watchdog.C:
+		// main maps context.DeadlineExceeded to exit 1, which doesn't block.
+		return &ExitCodeError{Code: 2, Err: fmt.Errorf("the hook did not finish within %s, so the call is blocked", budget+grace)}
+	}
 	if result.Unusable {
 		return &ExitCodeError{Code: 2, Err: errors.New(result.Reason)}
 	}

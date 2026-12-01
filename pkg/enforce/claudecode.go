@@ -207,10 +207,21 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 		return claudeResolveIn(ctx, env, req, serverName, source, names, tr, settings)
 
 	case claudeSourcePlugin:
-		if !claudeSideloadDisabled(ctx, loader, env) {
+		docs, ok := claudeManagedDocs(ctx, loader, env)
+		if !ok {
+			return unresolved(serverName, fmt.Sprintf(
+				"Claude Code's managed settings could not all be read or parsed, so whether they set %s cannot be told, and plugin MCP server %q may come from a plugin loaded for this session only",
+				ClaudeDisableSideloadKey, serverName))
+		}
+		if !claudeSideloadDisabled(docs) {
 			return unresolved(serverName, fmt.Sprintf(
 				"Claude Code's managed settings do not set %s, so plugin MCP server %q may come from a plugin loaded for this session only rather than an installed one",
 				ClaudeDisableSideloadKey, serverName))
+		}
+		if !claudeSkillsDirBlocked(docs) {
+			return unresolved(serverName, fmt.Sprintf(
+				`Claude Code's managed settings do not add {"source":%q} to %s, so plugin MCP server %q may come from a plugin Claude Code loaded from a .claude/skills folder rather than an installed one`,
+				ClaudeSkillsDirSource, ClaudeBlockedMarketplacesKey, serverName))
 		}
 	case claudeSourceUser, claudeSourceLocal, claudeSourceProject:
 	default:
@@ -290,7 +301,7 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 	m, out := resolveScopes(ctx, scopes, names, tr)
 	if incomplete {
 		return unresolved(serverName, fmt.Sprintf(
-			"Claude Code's plugins name more installations or server files than the hook reads, so the definition of MCP server %q cannot be settled", serverName))
+			"Claude Code's plugins name more installations or server files than the hook reads, or its synced plugins could not all be listed, so the definition of MCP server %q cannot be settled", serverName))
 	}
 	switch out {
 	case outcomeAmbiguous:
@@ -501,20 +512,14 @@ func claudeManagedSettingsFiles(env Env) (files []string, complete bool) {
 // hook-install turns it on with enforcement.
 const ClaudeDisableSideloadKey = "disableSideloadFlags"
 
-// claudeSideloadDisabled reports whether the managed settings files set
-// disableSideloadFlags to true. They are applied in Claude Code's order, a
-// later file overriding an earlier one; a set that cannot be read in full, or a
-// file that cannot be parsed, leaves the setting unknown, and so not on.
-//
-// Claude Code honors the setting only from managed settings, where users cannot
-// turn it off. MDM profiles, the Windows registry, and server-delivered settings
-// are not read.
-func claudeSideloadDisabled(ctx context.Context, loader *configLoader, env Env) bool {
+// claudeManagedDocs reads managed-settings.json and its drop-ins in Claude Code's
+// order. ok is false when one can't be read or parsed; callers then leave the
+// server unresolved.
+func claudeManagedDocs(ctx context.Context, loader *configLoader, env Env) (docs []map[string]json.RawMessage, ok bool) {
 	files, complete := claudeManagedSettingsFiles(env)
 	if !complete {
-		return false
+		return nil, false
 	}
-	disabled := false
 	for _, path := range files {
 		var raw json.RawMessage
 		switch loader.loadStrictJSON(ctx, path, &raw, maxConfigBytes) {
@@ -522,12 +527,23 @@ func claudeSideloadDisabled(ctx context.Context, loader *configLoader, env Env) 
 			continue
 		case loadOK:
 		default:
-			return false
+			return nil, false
 		}
 		members, ok := exactObject(raw)
 		if !ok {
-			return false
+			return nil, false
 		}
+		docs = append(docs, members)
+	}
+	return docs, true
+}
+
+// claudeSideloadDisabled reports whether the managed settings set
+// disableSideloadFlags to true, a later file overriding an earlier one. Claude
+// Code honors it only from managed settings.
+func claudeSideloadDisabled(docs []map[string]json.RawMessage) bool {
+	disabled := false
+	for _, members := range docs {
 		value, present := members[ClaudeDisableSideloadKey]
 		if !present {
 			continue
@@ -539,6 +555,52 @@ func claudeSideloadDisabled(ctx context.Context, loader *configLoader, env Env) 
 		disabled = on
 	}
 	return disabled
+}
+
+const (
+	ClaudeBlockedMarketplacesKey = "blockedMarketplaces"
+	// ClaudeSkillsDirSource is the marketplace source of a .claude/skills/
+	// plugin. Claude Code (2.1.332) loads one in place of an installed plugin of
+	// the same name that isn't enabled, and disableSideloadFlags doesn't stop it.
+	ClaudeSkillsDirSource = "skills-dir"
+)
+
+// claudeSkillsDirBlocked reports whether a managed blockedMarketplaces entry has
+// source "skills-dir". Claude Code (2.1.332) combines the list across
+// managed-settings.json and its drop-ins, so an entry in any file counts. A
+// strictKnownMarketplaces list also blocks the scan, but isn't relied on.
+func claudeSkillsDirBlocked(docs []map[string]json.RawMessage) bool {
+	for _, members := range docs {
+		if marketplaceListHas(members[ClaudeBlockedMarketplacesKey], ClaudeSkillsDirSource) {
+			return true
+		}
+	}
+	return false
+}
+
+// marketplaceListHas reports whether raw is a list with an entry whose source is
+// source.
+func marketplaceListHas(raw json.RawMessage, source string) bool {
+	var entries []json.RawMessage
+	if !isJSONArray(raw) || json.Unmarshal(raw, &entries) != nil {
+		return false
+	}
+	for _, entry := range entries {
+		members, ok := exactObject(entry)
+		if !ok {
+			continue
+		}
+		if value, _, _ := exactString(members, "source"); value == source {
+			return true
+		}
+	}
+	return false
+}
+
+// isJSONArray reports whether raw is a JSON array.
+func isJSONArray(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	return len(raw) > 0 && raw[0] == '['
 }
 
 // managedSettingsServers reads managedMcpServers from a managed settings file,

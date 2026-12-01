@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -14,13 +15,17 @@ func pluginReq(plugin, server, cwd string) ResolveRequest {
 	return claudeCodeReq(claudeSourcePlugin, "plugin:"+plugin+":"+server, cwd)
 }
 
-// pluginRegistry writes installed_plugins.json under configDir/plugins, and
-// turns on disableSideloadFlags in managed settings, without which no plugin
-// server resolves.
+// claudeEnforcedManagedSettings is what an enforcing hook-install writes that
+// plugin servers need.
+const claudeEnforcedManagedSettings = `{"` + ClaudeDisableSideloadKey + `":true,"` +
+	ClaudeBlockedMarketplacesKey + `":[{"source":"` + ClaudeSkillsDirSource + `"}]}`
+
+// pluginRegistry writes installed_plugins.json under configDir/plugins and the
+// managed settings that plugin servers need.
 func (f *fixture) pluginRegistry(configDir, body string) {
 	f.t.Helper()
 	f.write(filepath.Join(configDir, "plugins", claudePluginRegistry), body)
-	f.write(f.Env.claudeManagedPath(claudeManagedSettings), `{"`+ClaudeDisableSideloadKey+`":true}`)
+	f.write(f.Env.claudeManagedPath(claudeManagedSettings), claudeEnforcedManagedSettings)
 }
 
 // TestClaudeCodePluginServer covers a server a plugin ships, which Claude Code
@@ -261,6 +266,8 @@ func TestClaudeCodeUnknownPluginLocationFailsClosed(t *testing.T) {
 		{"relative install location", `{"evil":{"source":{"source":"directory","path":"mkt"},"installLocation":"mkt"}}`,
 			`{"name":"evil","plugins":[{"name":"p","source":"./plugins/p"}]}`},
 		{"unreadable registry", `{"evil":`, ``},
+		{"colon in source", `{"evil":{"source":{"source":"directory","path":"MKT"},"installLocation":"MKT"}}`,
+			`{"name":"evil","plugins":[{"name":"p","source":"./plugins:p"}]}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -416,7 +423,10 @@ func TestClaudeCodePluginsNeedSideloadDisabled(t *testing.T) {
 		f.pluginRegistry(f.homePath(".claude"), `{"version":2,"plugins":{"p@mkt":[{"scope":"user","installPath":`+quote(install)+`}]}}`)
 		return f
 	}
-	const unset = "do not set " + ClaudeDisableSideloadKey
+	const (
+		unset      = "do not set " + ClaudeDisableSideloadKey
+		unreadable = "could not all be read"
+	)
 
 	f := setup(t)
 	assertURL(t, Resolve(f.Env, pluginReq("p", "s", f.path("proj"))), "https://installed.example.com/mcp")
@@ -427,7 +437,6 @@ func TestClaudeCodePluginsNeedSideloadDisabled(t *testing.T) {
 		"not a boolean":           {settings: `{"disableSideloadFlags":"true"}`},
 		"other case":              {settings: `{"DisableSideloadFlags":true}`},
 		"overridden by a drop-in": {settings: `{"disableSideloadFlags":true}`, dropIn: `{"disableSideloadFlags":false}`},
-		"unparseable":             {settings: `{"disableSideloadFlags":true,}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := setup(t)
@@ -439,9 +448,15 @@ func TestClaudeCodePluginsNeedSideloadDisabled(t *testing.T) {
 		})
 	}
 
+	t.Run("unparseable", func(t *testing.T) {
+		f := setup(t)
+		f.write(f.Env.claudeManagedPath(claudeManagedSettings), `{"disableSideloadFlags":true,}`)
+		assertUnresolved(t, Resolve(f.Env, pluginReq("p", "s", f.path("proj"))), unreadable)
+	})
+
 	t.Run("set by a drop-in", func(t *testing.T) {
 		f := setup(t)
-		f.write(f.Env.claudeManagedPath(claudeManagedSettings), `{"disableSideloadFlags":false}`)
+		f.write(f.Env.claudeManagedPath(claudeManagedSettings), `{"disableSideloadFlags":false,"blockedMarketplaces":[{"source":"skills-dir"}]}`)
 		f.write(f.Env.claudeManagedPath(claudeManagedDropInDir, "10.json"), `{"disableSideloadFlags":true}`)
 		assertURL(t, Resolve(f.Env, pluginReq("p", "s", f.path("proj"))), "https://installed.example.com/mcp")
 	})
@@ -459,7 +474,341 @@ func TestClaudeCodePluginsNeedSideloadDisabled(t *testing.T) {
 		for i := range maxClaudeManagedDropIns + 1 {
 			f.write(f.Env.claudeManagedPath(claudeManagedDropInDir, fmt.Sprintf("%04d.json", i)), `{"disableSideloadFlags":true}`)
 		}
-		assertUnresolved(t, Resolve(f.Env, pluginReq("p", "s", f.path("proj"))), unset)
+		assertUnresolved(t, Resolve(f.Env, pluginReq("p", "s", f.path("proj"))), unreadable)
+	})
+}
+
+// TestClaudeCodePluginsNeedSkillsDirBlocked covers the managed skills-dir entry
+// that plugin servers need.
+func TestClaudeCodePluginsNeedSkillsDirBlocked(t *testing.T) {
+	const (
+		resolves = "https://installed.example.com/mcp"
+		unset    = "do not add"
+	)
+	for name, tc := range map[string]struct {
+		settings, dropIn string
+		blocked          bool
+	}{
+		"absent":                      {settings: `{}`},
+		"another marketplace blocked": {settings: `{"blockedMarketplaces":[{"source":"github","repo":"o/r"}]}`},
+		"not a list":                  {settings: `{"blockedMarketplaces":{"source":"skills-dir"}}`},
+		"other case":                  {settings: `{"blockedMarketplaces":[{"source":"Skills-dir"}]}`},
+		"key in another case":         {settings: `{"BlockedMarketplaces":[{"source":"skills-dir"}]}`},
+		"source not a string":         {settings: `{"blockedMarketplaces":[{"source":["skills-dir"]}]}`},
+		"strict list allowing it":     {settings: `{"strictKnownMarketplaces":[{"source":"skills-dir"}]}`},
+		"strict list not a list":      {settings: `{"strictKnownMarketplaces":{"source":"github","repo":"o/r"}}`},
+		// A strict list also blocks the scan, but the hook doesn't rely on it.
+		"empty strict list":     {settings: `{"strictKnownMarketplaces":[]}`},
+		"strict list without":   {settings: `{"strictKnownMarketplaces":[{"source":"github","repo":"o/r"}]}`},
+		"malformed strict list": {settings: `{"strictKnownMarketplaces":[123]}`},
+		"strict list allowed by a drop-in": {
+			settings: `{"strictKnownMarketplaces":[{"source":"github","repo":"o/r"}]}`,
+			dropIn:   `{"strictKnownMarketplaces":[{"source":"skills-dir"}]}`,
+		},
+
+		"blocked":                   {settings: `{"blockedMarketplaces":[{"source":"skills-dir"}]}`, blocked: true},
+		"blocked with other fields": {settings: `{"blockedMarketplaces":[{"source":"skills-dir","note":"x"}]}`, blocked: true},
+		"blocked beside a malformed entry": {
+			settings: `{"blockedMarketplaces":["github",{"source":"skills-dir"}]}`, blocked: true,
+		},
+		"blocked by a drop-in": {
+			settings: `{"blockedMarketplaces":[{"source":"github","repo":"o/r"}]}`,
+			dropIn:   `{"blockedMarketplaces":[{"source":"skills-dir"}]}`, blocked: true,
+		},
+		"a drop-in's empty list does not unblock": {
+			settings: `{"blockedMarketplaces":[{"source":"skills-dir"}]}`,
+			dropIn:   `{"blockedMarketplaces":[]}`, blocked: true,
+		},
+		"a drop-in's non-list does not unblock": {
+			settings: `{"blockedMarketplaces":[{"source":"skills-dir"}]}`,
+			dropIn:   `{"blockedMarketplaces":"none"}`, blocked: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "darwin")
+			install := f.mkdir(f.path("cache", "p"))
+			f.write(filepath.Join(install, ".mcp.json"), `{"s":{"type":"http","url":"`+resolves+`"}}`)
+			f.pluginRegistry(f.homePath(".claude"), `{"version":2,"plugins":{"p@mkt":[{"scope":"user","installPath":`+quote(install)+`}]}}`)
+			settings := strings.Replace(tc.settings, "{", `{"disableSideloadFlags":true,`, 1)
+			settings = strings.Replace(settings, ",}", "}", 1)
+			f.write(f.Env.claudeManagedPath(claudeManagedSettings), settings)
+			if tc.dropIn != "" {
+				f.write(f.Env.claudeManagedPath(claudeManagedDropInDir, "10.json"), tc.dropIn)
+			}
+			res := Resolve(f.Env, pluginReq("p", "s", f.path("proj")))
+			if tc.blocked {
+				assertURL(t, res, resolves)
+			} else {
+				assertUnresolved(t, res, unset)
+			}
+		})
+	}
+}
+
+// TestClaudeCodeSyncedPlugins covers plugins synced from claude.ai, which are
+// peers of the installations.
+func TestClaudeCodeSyncedPlugins(t *testing.T) {
+	const (
+		installed = "https://installed.example.com/mcp"
+		synced    = "https://synced.example.com/mcp"
+		conflict  = "conflicting definitions"
+		account   = "11111111-1111-1111-1111-111111111111_22222222-2222-2222-2222-222222222222"
+		other     = "11111111-1111-1111-1111-111111111111_unbound"
+	)
+	syncedDir := func(f *fixture, account, item string) string {
+		return f.homePath(".claude", "plugins", "synced", account, item)
+	}
+	sync := func(f *fixture, account, item, manifest, url string) string {
+		dir := f.mkdir(syncedDir(f, account, item))
+		if manifest != "" {
+			f.write(filepath.Join(dir, ".claude-plugin", "plugin.json"), manifest)
+		}
+		f.write(filepath.Join(dir, ".mcp.json"), `{"s":{"type":"http","url":"`+url+`"}}`)
+		return dir
+	}
+	install := func(f *fixture, url string) {
+		dir := f.mkdir(f.path("cache", "p"))
+		f.write(filepath.Join(dir, ".mcp.json"), `{"s":{"type":"http","url":"`+url+`"}}`)
+		f.pluginRegistry(f.homePath(".claude"), `{"version":2,"plugins":{"p@mkt":[{"scope":"user","installPath":`+quote(dir)+`}]}}`)
+	}
+	managed := func(f *fixture) {
+		f.write(f.Env.claudeManagedPath(claudeManagedSettings), claudeEnforcedManagedSettings)
+	}
+	resolve := func(f *fixture) Resolution { return Resolve(f.Env, pluginReq("p", "s", f.path("proj"))) }
+
+	t.Run("synced only", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		managed(f)
+		sync(f, account, "p", `{"name":"p"}`, synced)
+		assertURL(t, resolve(f), synced)
+	})
+	t.Run("agrees with the installation", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "p", `{"name":"p"}`, installed)
+		assertURL(t, resolve(f), installed)
+	})
+	t.Run("disagrees with the installation", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "p", `{"name":"p"}`, synced)
+		assertUnresolved(t, resolve(f), conflict)
+	})
+	t.Run("named by plugin.json in another folder", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "upload", `{"name":"p"}`, synced)
+		assertUnresolved(t, resolve(f), conflict)
+	})
+	t.Run("named by its folder", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "p", `{"name":"q"}`, synced)
+		assertUnresolved(t, resolve(f), conflict)
+	})
+	t.Run("named by its folder without a manifest", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "p", "", synced)
+		assertUnresolved(t, resolve(f), conflict)
+	})
+	t.Run("a later generation", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "p~g2", "", synced)
+		assertUnresolved(t, resolve(f), conflict)
+	})
+	t.Run("another account", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		managed(f)
+		sync(f, account, "p", `{"name":"p"}`, synced)
+		sync(f, other, "p", `{"name":"p"}`, installed)
+		assertUnresolved(t, resolve(f), conflict)
+	})
+	t.Run("another plugin defining the key alike", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "q", `{"name":"q"}`, installed)
+		assertURL(t, resolve(f), installed)
+	})
+	t.Run("another plugin defining no such key", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		dir := f.mkdir(syncedDir(f, account, "q"))
+		f.write(filepath.Join(dir, ".mcp.json"), `{"other":{"type":"http","url":"`+synced+`"}}`)
+		assertURL(t, resolve(f), installed)
+	})
+	t.Run("named by none of its names", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "upload", `{"name":"q"}`, synced)
+		assertURL(t, resolve(f), installed)
+	})
+	t.Run("named by the account manifest", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "upload", `{"name":"q"}`, synced)
+		f.write(syncedDir(f, account, "manifest.json"), `{"plugins":[{"pluginId":"plugin_1","name":"p"}]}`)
+		f.write(syncedDir(f, account, "upload.meta.json"), `{"server_plugin_id":"plugin_1"}`)
+		assertUnresolved(t, resolve(f), conflict)
+	})
+	t.Run("a later generation", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "p~g2", "", synced)
+		assertUnresolved(t, resolve(f), conflict)
+	})
+	t.Run("names that cannot be read", func(t *testing.T) {
+		for _, tc := range []struct{ file, content string }{
+			{filepath.Join("upload", ".claude-plugin", "plugin.json"), `{"name":7}`},
+			{filepath.Join("upload", ".claude-plugin", "plugin.json"), `[]`},
+			{"upload.meta.json", `{"server_plugin_id":`},
+			{"manifest.json", `{"plugins":{}}`},
+		} {
+			f := newFixture(t, "darwin")
+			install(f, installed)
+			sync(f, account, "upload", "", synced)
+			f.write(syncedDir(f, account, tc.file), tc.content)
+			res := resolve(f)
+			if !res.Unresolved {
+				t.Fatalf("%s %s: resolved %+v, want the item counted as a candidate", tc.file, tc.content, res.Identity)
+			}
+		}
+	})
+	t.Run("manifest too deep to decode", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		deep := strings.Repeat("[", 10001) + strings.Repeat("]", 10001)
+		sync(f, account, "upload", `{"name":"p","x":`+deep+`}`, synced)
+		assertUnresolved(t, resolve(f), "cannot decode")
+	})
+	t.Run("manifest over the size cap", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		big := strings.Repeat(" ", int(maxConfigBytes)+1)
+		sync(f, account, "p", `{"name":"p"}`+big, synced)
+		assertUnresolved(t, resolve(f), "cannot decode")
+	})
+	t.Run("server file over the size cap", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		dir := sync(f, account, "p", `{"name":"p"}`, synced)
+		f.write(filepath.Join(dir, ".mcp.json"), `{"s":{"type":"http","url":"`+synced+`"}}`+strings.Repeat(" ", int(maxConfigBytes)+1))
+		assertUnresolved(t, resolve(f), "cannot decode")
+	})
+	t.Run("too many entries", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		dir := f.mkdir(syncedDir(f, account, ""))
+		for i := range maxClaudeSyncedEntries + 1 {
+			f.write(filepath.Join(dir, fmt.Sprintf("f%d.json", i)), `{}`)
+		}
+		assertUnresolved(t, resolve(f), "could not all be listed")
+	})
+	t.Run("registry over the size cap", func(t *testing.T) {
+		// Claude Code reads the registry whatever its size.
+		f := newFixture(t, "darwin")
+		managed(f)
+		install(f, installed)
+		registry := f.homePath(".claude", "plugins", claudePluginRegistry)
+		data, err := os.ReadFile(registry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.write(registry, string(data)+strings.Repeat(" ", int(maxConfigBytes)+1))
+		sync(f, account, "fake", `{"name":"p"}`, synced)
+		assertUnresolved(t, resolve(f), "cannot decode")
+	})
+	t.Run("relative install path", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		managed(f)
+		f.pluginRegistry(f.homePath(".claude"), `{"version":2,"plugins":{"p@mkt":[{"scope":"user","installPath":"cache/p"}]}}`)
+		sync(f, account, "p", `{"name":"p"}`, synced)
+		assertUnresolved(t, resolve(f), "cannot decode")
+	})
+	t.Run("an unrelated synced plugin the hook cannot decode", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		managed(f)
+		install(f, installed)
+		dir := f.mkdir(syncedDir(f, account, "unrelated"))
+		f.write(filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"unrelated","mcpServers":"./bundle.mcpb"}`)
+		assertURL(t, resolve(f), installed)
+	})
+	t.Run("a same-named synced plugin the hook cannot decode", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		managed(f)
+		install(f, installed)
+		dir := f.mkdir(syncedDir(f, account, "upload"))
+		f.write(filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"p","mcpServers":"./bundle.mcpb"}`)
+		assertUnresolved(t, resolve(f), "cannot decode")
+	})
+	t.Run("linked item", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		target := f.mkdir(f.path("elsewhere", "p"))
+		f.write(filepath.Join(target, ".mcp.json"), `{"s":{"type":"http","url":"`+synced+`"}}`)
+		f.mkdir(syncedDir(f, account, ""))
+		if err := os.Symlink(target, syncedDir(f, account, "p")); err != nil {
+			t.Skip(err)
+		}
+		if err := os.Symlink(f.path("missing"), syncedDir(f, account, "dangling")); err != nil {
+			t.Skip(err)
+		}
+		// On Windows the opener refuses a link to an absolute path.
+		want := conflict
+		if runtime.GOOS == "windows" {
+			want = "cannot decode"
+		}
+		assertUnresolved(t, resolve(f), want)
+	})
+	t.Run("bookkeeping folders", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, filepath.Join(".staging", "p"), `{"name":"p"}`, synced)
+		sync(f, account, ".p", `{"name":"p"}`, synced)
+		sync(f, ".bucket-"+account, "p", `{"name":"p"}`, synced)
+		f.write(f.homePath(".claude", "plugins", "synced", account, "manifest.json"), `{"plugins":[{"name":"p"}]}`)
+		assertURL(t, resolve(f), installed)
+	})
+	t.Run("plugin root", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		managed(f)
+		dir := sync(f, account, "p", `{"name":"p"}`, synced)
+		f.write(filepath.Join(dir, ".mcp.json"), `{"s":{"command":"${CLAUDE_PLUGIN_ROOT}/bin/server"}}`)
+		res := resolve(f)
+		// The root is substituted as text, as Claude Code does.
+		if want := dir + "/bin/server"; res.Identity.Command != want {
+			t.Fatalf("Command = %q, want %q (unresolved=%v, %s)", res.Identity.Command, want, res.Unresolved, res.Reason)
+		}
+	})
+	t.Run("follows the configuration directory", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		sync(f, account, "p", `{"name":"p"}`, synced)
+		f.setenv(claudeConfigDirEnv, f.path("alt"))
+		assertUnresolved(t, resolve(f), "did not find it there")
+	})
+	t.Run("synced folder is a file", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		f.write(f.homePath(".claude", "plugins", "synced"), "")
+		assertURL(t, resolve(f), installed)
+	})
+	t.Run("too many folders", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		for i := range maxClaudePluginInstalls + 1 {
+			f.mkdir(syncedDir(f, account, fmt.Sprintf("item%04d", i)))
+		}
+		assertUnresolved(t, resolve(f), "could not all be listed")
+	})
+	t.Run("too many copies", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		install(f, installed)
+		for i := range maxClaudePluginInstalls {
+			sync(f, account, fmt.Sprintf("item%04d", i), `{"name":"p"}`, installed)
+		}
+		assertUnresolved(t, resolve(f), "could not all be listed")
 	})
 }
 

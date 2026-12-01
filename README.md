@@ -66,7 +66,7 @@ The MDM settings are read from `HKLM\SOFTWARE\Obot\obot-sentry` on Windows. On m
 
 VS Code is not supported for enforcement.
 
-The hook works out which MCP server or tool the call targets, asks Obot for a verdict, and blocks the call unless Obot explicitly allows it. The hook also blocks the call when Obot is unreachable, takes longer than 5 seconds, or returns an answer the hook cannot read. It also blocks calls on a device that is not enrolled, so a device whose enrollment fails blocks every tool call in every enforced agent. When enforcement is turned off in Obot, the server allows every call.
+The hook works out which MCP server or tool the call targets, asks Obot for a verdict, and blocks the call unless Obot explicitly allows it. The hook also blocks the call when Obot is unreachable, takes longer than 5 seconds, or returns an answer the hook cannot read. If the hook itself has not finished after 7 seconds, it blocks the call by exit status rather than wait for the agent's own hook timeout. It also blocks calls on a device that is not enrolled, so a device whose enrollment fails blocks every tool call in every enforced agent. When enforcement is turned off in Obot, the server allows every call.
 
 An allowed call still goes through the agent's own approval prompts. The hook only withholds a denial and never approves a call.
 
@@ -97,7 +97,9 @@ With `merge`, a higher source and the file can define a server with the same nam
 
 Server-managed settings follow the claude.ai organization a user signs in to. A user could sign in to an organization whose settings replace the file. `forceLoginOrgUUID` limits which organizations users can sign in to. Set it in the highest source on the device that you deploy: the policy helper, the MDM policy, or the file. Setting it in server-managed settings does not help, because a user who signs in to another organization never receives them. Claude Code reads it from the file only when no higher source contains other settings, or when the highest source that contains other settings sets `merge`. We have not tested whether it stops another organization's server-managed settings from replacing the file.
 
-With enforcement on, `hook-install` sets `"disableSideloadFlags": true` in Claude Code's managed settings file. Claude Code then refuses `--plugin-dir`, `--plugin-url`, `--agents`, `--mcp-config`, and the other ways to load a plugin for one session. Without this setting, a session plugin could pose as an installed plugin with the same name. `hook-install` and `hook-uninstall` never remove the setting, because the file does not record who set it. To allow those flags again, delete `disableSideloadFlags` from the managed settings file.
+With enforcement on, `hook-install` sets `"disableSideloadFlags": true` in Claude Code's managed settings file. Claude Code then refuses `--plugin-dir`, `--plugin-url`, `--agents`, `--mcp-config`, and the other ways to load a plugin for one session. Without this setting, a session plugin could pose as an installed plugin with the same name. `hook-install` and `hook-uninstall` never remove the setting, because the file does not record who set it. To allow those flags again, turn enforcement off, then delete `disableSideloadFlags` from the managed settings file. While enforcement is on, the next hook run puts it back.
+
+For the same reason, `hook-install` also adds `{"source": "skills-dir"}` to `blockedMarketplaces` in that file, keeping any entries already there. This stops Claude Code from loading plugins from `.claude/skills/` folders, in the project and in the user's Claude configuration folder. `disableSideloadFlags` does not cover those plugins. Skills in those folders still load, and no marketplace is blocked. `hook-install` and `hook-uninstall` never remove the entry either. To allow those plugins again, turn enforcement off, then delete the entry from the managed settings file.
 
 ### Turning enforcement off
 
@@ -124,7 +126,7 @@ Obot Sentry writes to these files:
 | Cursor | `/Library/Application Support/Cursor/hooks.json` | `%ProgramData%\Cursor\hooks.json` |
 | Kiro | `~/.kiro/hooks/obot-sentry.json` | `%USERPROFILE%\.kiro\hooks\obot-sentry.json` |
 
-`hook-uninstall` does not delete files. It also leaves three settings that carry no marker, because their earlier values cannot be recovered: Codex's `[features]` pins, VS Code's `chat.hookFilesLocations` values, and Claude Code's `disableSideloadFlags`. Remove them by hand if you no longer want them.
+`hook-uninstall` does not delete files. It also leaves four settings that carry no marker, because their earlier values cannot be recovered: Codex's `[features]` pins, VS Code's `chat.hookFilesLocations` values, Claude Code's `disableSideloadFlags`, and the `skills-dir` entry in Claude Code's `blockedMarketplaces`. Remove them by hand if you no longer want them.
 
 ## MDM packaging
 

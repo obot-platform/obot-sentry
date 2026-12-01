@@ -113,7 +113,7 @@ Claude Code's hook payload has an `mcp_server` field with the server's config ke
 | `user` | `mcpServers` in `.claude.json` |
 | `local` | The project's entry in `.claude.json`, keyed by the git root or by a linked worktree's main checkout |
 | `project` | Every `.mcp.json` from the session's start folder upward, where a deeper file wins |
-| `plugin` | The installed plugins in `plugins/installed_plugins.json` |
+| `plugin` | The installed plugins in `plugins/installed_plugins.json`, and the plugins synced from claude.ai in `plugins/synced` |
 | `enterprise` | `managed-mcp.json` |
 | `managed` | `managedMcpServers` in the managed settings files. The hook does not read a policy helper, server-managed settings, or the MDM policy. It blocks a server that only one of those sources delivers. When one of those sources and the files define a server with the same name, Claude Code runs that source's definition, but the hook checks the files' definition. See [Limits](../README.md#limits). |
 | `claudeai` | Nothing. The connector's display name is its identity. |
@@ -154,9 +154,17 @@ In the Claude desktop app, a claude.ai connector reaches Claude Code as an SDK s
 
 ### Plugins
 
-The hook resolves plugin servers only while the managed settings set `disableSideloadFlags`. Otherwise a plugin loaded for one session could pose as an installed plugin with the same name.
+The hook resolves plugin servers only when the managed settings files set `disableSideloadFlags` and turn off plugins from `.claude/skills/` folders. With enforcement on, `hook-install` sets both. Without them, a plugin loaded for one session, or a plugin in a `.claude/skills/` folder, could pose as an installed plugin with the same name.
+
+The hook treats `.claude/skills/` plugins as off when `blockedMarketplaces` has an entry with `"source": "skills-dir"`. Claude Code combines this list across `managed-settings.json` and its drop-ins, so the entry counts in any of those files. A `strictKnownMarketplaces` list without `skills-dir` also turns these plugins off in Claude Code, but the hook does not rely on it.
 
 Every installation of a plugin counts, whatever its scope. Claude Code loads a plugin installed for one project in any session whose settings enable it, so one project's committed settings can enable another project's installation. If installations define the server differently, the hook leaves it unresolved.
+
+Plugins synced from the user's claude.ai account count too. Claude Code keeps them in `plugins/synced/<org>_<account>/`. It loads a synced plugin in place of an installed plugin with the same name when the installed plugin is not enabled. A user can upload their own plugin to their account.
+
+The hook reads the synced plugins in every account's folder. It treats a synced plugin as another installation of a plugin when the synced plugin's folder name, `plugin.json` name, or name in the account's `manifest.json` matches that plugin. It treats a synced plugin whose name it cannot read as an installation of every plugin. If a synced plugin and an installation define a server differently, the hook leaves the server unresolved. The hook also leaves the server unresolved when it cannot decode a matching synced plugin, such as one whose `plugin.json` names an `.mcpb` bundle.
+
+The hook leaves plugin servers unresolved when `installed_plugins.json` or a plugin file exists but the hook cannot read it. That covers a file larger than 8 MiB, a file that is neither a regular file nor a folder, and a file the hook cannot open. It also covers an installation with a relative path. Claude Code may still load these files, so the hook does not let another copy answer in their place.
 
 A plugin's servers come from its `.mcp.json` and from `mcpServers` in its `.claude-plugin/plugin.json`. A plugin with no `plugin.json` uses its marketplace entry as its manifest. The hook then also reads the entry's `mcpServers` from Claude Code's copy of `marketplace.json` under `plugins/marketplaces`, and those servers override the plugin's `.mcp.json`. A plugin from a marketplace added from a local folder or catalog file is read from that folder, which is where Claude Code loads it.
 

@@ -51,7 +51,8 @@ func openConfigFilePlatform(path string) (*os.File, error) {
 
 func hasWindowsSpecialNamespace(path string) bool {
 	path = strings.ToLower(strings.ReplaceAll(path, "/", `\`))
-	if strings.HasPrefix(path, `\\.\`) || strings.HasPrefix(path, `\\?\`) {
+	// \??\ is the NT object namespace, which Go treats as a volume like \\?\.
+	if strings.HasPrefix(path, `\\.\`) || strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\??\`) {
 		return true
 	}
 	if !strings.HasPrefix(path, `\\`) {

@@ -18,3 +18,5 @@ func openConfigFilePlatform(path string) (*os.File, error) {
 	}
 	return os.NewFile(uintptr(fd), path), nil
 }
+
+func hasWindowsSpecialNamespace(string) bool { return false }

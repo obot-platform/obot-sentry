@@ -50,8 +50,14 @@ type claudeHooks struct {
 
 type claudeDocument struct {
 	// DisableSideloadFlags is set with enforcement; see claudeDisableSideloadKey.
-	DisableSideloadFlags bool        `json:"disableSideloadFlags,omitempty"`
-	Hooks                claudeHooks `json:"hooks"`
+	DisableSideloadFlags bool                      `json:"disableSideloadFlags,omitempty"`
+	BlockedMarketplaces  []claudeMarketplaceSource `json:"blockedMarketplaces,omitempty"`
+	Hooks                claudeHooks               `json:"hooks"`
+}
+
+// claudeMarketplaceSource is one entry of a Claude Code marketplace policy list.
+type claudeMarketplaceSource struct {
+	Source string `json:"source"`
 }
 
 // An enforcing install turns on Claude Code's disableSideloadFlags managed
@@ -69,6 +75,17 @@ type claudeDocument struct {
 // obot-sentry or an administrator set it; the README tells administrators to
 // delete the key to allow those flags again.
 const claudeDisableSideloadKey = enforce.ClaudeDisableSideloadKey
+
+// An enforcing install also adds claudeSkillsDirBlock to the managed
+// blockedMarketplaces list. That turns off plugins in .claude/skills/ folders,
+// which disableSideloadFlags doesn't reach and which can run in place of an
+// installed plugin. Skills in those folders still load. Like
+// disableSideloadFlags, audit-only runs and uninstall leave the entry, since
+// nothing records who added it.
+const claudeBlockedMarketplacesKey = enforce.ClaudeBlockedMarketplacesKey
+
+// claudeSkillsDirBlock is the blockedMarketplaces entry an enforcing install adds.
+var claudeSkillsDirBlock = claudeMarketplaceSource{Source: enforce.ClaudeSkillsDirSource}
 
 func desiredClaude(exe, goos string, enforcing bool) claudeDocument {
 	matcherGroup := func(command, status string) claudeMatcherGroup {
@@ -96,6 +113,9 @@ func desiredClaude(exe, goos string, enforcing bool) claudeDocument {
 		PostToolUse:        audit(phasePostTool, statusMessagePostTool),
 		PostToolUseFailure: audit(phaseFailure, claudeStatusFailure),
 	}}
+	if enforcing {
+		doc.BlockedMarketplaces = []claudeMarketplaceSource{claudeSkillsDirBlock}
+	}
 	for _, event := range preToolEvents(localagent.ClaudeCode, enforcing) {
 		doc.Hooks.PreToolUse = append(doc.Hooks.PreToolUse, matcherGroup(
 			hookCommand(exe, goos, localagent.ClaudeCode, enforceCommandArgs(localagent.ClaudeCode, event)),

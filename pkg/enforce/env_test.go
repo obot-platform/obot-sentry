@@ -298,7 +298,7 @@ func TestHomeOverrideLeavesHomeConfigurationUnresolved(t *testing.T) {
 	f.write(filepath.Join(project, ".mcp.json"), `{"mcpServers":{"proj":{"type":"http","url":"`+elsewhere+`"}}}`)
 	f.write(f.Env.managedMCPPath(), `{"mcpServers":{"ent":{"type":"http","url":"`+elsewhere+`"}}}`)
 	f.write(f.Env.claudeManagedPath(claudeManagedSettings),
-		`{"`+ClaudeDisableSideloadKey+`":true,"managedMcpServers":{"mgd":`+managedServer(elsewhere)+`}}`)
+		`{"`+ClaudeDisableSideloadKey+`":true,"blockedMarketplaces":[{"source":"skills-dir"}],"managedMcpServers":{"mgd":`+managedServer(elsewhere)+`}}`)
 	notUnderHome := map[string]ResolveRequest{
 		"claude-code project":    claudeCodeReq(claudeSourceProject, "proj", project),
 		"claude-code enterprise": claudeCodeReq(claudeSourceEnterprise, "ent", project),
