@@ -54,7 +54,7 @@ upload the file as-is, and assign it to the same targets.
   root at load and polls every 5 minutes. It checks the managed local-agent
   hooks — machine policy plus the files of every local user, signed in or not —
   and restores any that are missing or modified, at most every
-  {{if .hookIntervalMinutes}}{{.hookIntervalMinutes}}{{else}}15{{end}} minutes
+  {{if index $ "hookIntervalMinutes"}}{{.hookIntervalMinutes}}{{else}}15{{end}} minutes
   (`HookIntervalMinutes` in the configuration profile, default 15), and
   immediately after a restart, a new user's first login, an upgrade, or a
   change to `EnforcementEnabled`.
@@ -153,7 +153,7 @@ hook cannot tell which MCP server a call targets, the call is blocked.
 - Kiro runs hooks only in folders the user has trusted. Tool calls in an untrusted
   folder, or a window with no folder open, are neither checked nor audited, and a
   folder trusted after Kiro starts stays unchecked until Kiro restarts. See
-  [Tool call enforcement](https://docs.obot.ai/functionality/device-management/#tool-call-enforcement)
+  [Tool call enforcement](https://docs.obot.ai/device-management/enforcement/#tool-call-enforcement)
   for what to cover with your MDM.
 - The Kiro CLI runs these hooks only on its v3 agent engine. Sessions on the v2
   engine are neither checked nor audited. Recent CLI versions use v3 for
