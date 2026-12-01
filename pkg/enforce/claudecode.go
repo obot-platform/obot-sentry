@@ -172,7 +172,7 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 		return unresolved(serverName,
 			"Claude Code did not report which configuration the MCP server came from (the hook payload has no mcp_server); update Claude Code")
 	}
-	if builtin, ok := claudeBuiltinSources[serverName]; ok && source == builtin {
+	if slices.Contains(claudeBuiltinSources[serverName], source) {
 		return Resolution{ServerName: serverName}
 	}
 	configDir, ok := env.claudeConfigDir()
@@ -305,22 +305,44 @@ func resolveClaudeCode(ctx context.Context, loader *configLoader, env Env, req R
 }
 
 // claudeBuiltinSources maps each of Claude Code's built-in MCP servers, by its
-// exact name, to the one source it reports. computer-use and claude-in-chrome are
-// registered as stdio servers in the dynamic scope; the desktop host supplies
-// Claude Preview, Claude Browser and workspace as SDK servers. Claude Code
-// refuses these names from configuration files and --mcp-config, so under its
-// own source a name is the built-in; from any other source it is resolved as
-// reported. An Agent SDK host can still register an SDK server under one of the
-// SDK built-ins' names, and cannot be told apart from the desktop host.
+// exact name, to the sources it is reported from. Claude Code registers
+// computer-use and claude-in-chrome in the dynamic scope. The Claude desktop app
+// registers the rest, and its own computer-use and claude-in-chrome, as SDK
+// servers; the payloads were captured from Claude Desktop 7.37095.0, except
+// computer-use, workspace and the Android emulator, which come from its code.
+// Claude Preview is an earlier name for Claude Browser.
+//
+// Any Agent SDK app can register an SDK server under one of these names, and the
+// hook cannot tell it apart from the desktop app. A configured server with one
+// of the names that Claude Code does not reserve, such as terminal, is reported
+// under its own scope and resolved from its configuration.
 //
 // The names are builtinAgentMCPServers' Claude Code entries, which must agree
 // with obot.
-var claudeBuiltinSources = map[string]string{
-	"computer-use":     "dynamic",
-	"claude-in-chrome": "dynamic",
-	"Claude Preview":   "sdk",
-	"Claude Browser":   "sdk",
-	"workspace":        "sdk",
+var claudeBuiltinSources = map[string][]string{
+	"computer-use":     {"dynamic", "sdk"},
+	"claude-in-chrome": {"dynamic", "sdk"},
+
+	"Claude Browser":               {"sdk"},
+	"Claude Preview":               {"sdk"},
+	"Claude Code iOS Simulator":    {"sdk"},
+	"Claude Code Android Emulator": {"sdk"},
+	"workspace":                    {"sdk"},
+	"terminal":                     {"sdk"},
+	"visualize":                    {"sdk"},
+	"mcp-registry":                 {"sdk"},
+	"scheduled-tasks":              {"sdk"},
+	"ccd_connectors":               {"sdk"},
+	"ccd_directory":                {"sdk"},
+	"ccd_host":                     {"sdk"},
+	"ccd_pr":                       {"sdk"},
+	"ccd_session":                  {"sdk"},
+	"ccd_session_mgmt":             {"sdk"},
+	"ccd_settings":                 {"sdk"},
+	"ccd_sidebar":                  {"sdk"},
+	"ccd_turn":                     {"sdk"},
+	"ccd_view":                     {"sdk"},
+	"ccd_window":                   {"sdk"},
 }
 
 // claudeResolveIn resolves the server in one source's scopes.
