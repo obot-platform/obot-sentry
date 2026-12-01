@@ -5,10 +5,11 @@ This install package contains:
 - `obot-sentry-{{.obotSentryVersion}}.pkg` — the obot-sentry device agent,
   signed and notarized. Installs the agent and its two launchd jobs.
 - `ai.obot.obot-sentry.mobileconfig` — the deployment configuration. The
-  server URL and scan interval are already filled in; you supply the
-  enrollment key.
+  server URL, scan interval, hook check interval, and enforcement setting are
+  already filled in; you supply the enrollment key.
 - `ai.obot.obot-sentry.pppc.mobileconfig` — the file access the agent's
   background scans need. Upload as-is.
+- `uninstall.sh` — removes the agent and its hooks. See **Uninstall**.
 
 ## 1. Add the installer
 
