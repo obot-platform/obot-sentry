@@ -54,7 +54,7 @@ upload the file as-is, and assign it to the same targets.
   root at load and polls every 5 minutes. It checks the managed local-agent
   hooks — machine policy plus the files of every local user, signed in or not —
   and restores any that are missing or modified, at most every
-  {{if .hookIntervalMinutes}}{{.hookIntervalMinutes}}{{else}}15{{end}} minutes
+  {{if index $ "hookIntervalMinutes"}}{{.hookIntervalMinutes}}{{else}}15{{end}} minutes
   (`HookIntervalMinutes` in the configuration profile, default 15), and
   immediately after a restart, a new user's first login, an upgrade, or a
   change to `EnforcementEnabled`.

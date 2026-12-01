@@ -16,7 +16,7 @@ Everything below needs an Administrator PowerShell.
    enrollment key:
 
    ```powershell
-   msiexec /i "obot-sentry.msi" /qn SERVER_URL="{{.serverURL}}" ENROLLMENT_KEY="REPLACE_WITH_ENROLLMENT_KEY" SCAN_INTERVAL_MINUTES="{{.scanIntervalMinutes}}"{{if .hookIntervalMinutes}} HOOK_INTERVAL_MINUTES="{{.hookIntervalMinutes}}"{{end}}{{if .enforcementEnabled}} ENFORCEMENT=1{{end}}
+   msiexec /i "obot-sentry.msi" /qn SERVER_URL="{{.serverURL}}" ENROLLMENT_KEY="REPLACE_WITH_ENROLLMENT_KEY" SCAN_INTERVAL_MINUTES="{{.scanIntervalMinutes}}"{{if index $ "hookIntervalMinutes"}} HOOK_INTERVAL_MINUTES="{{.hookIntervalMinutes}}"{{end}}{{if .enforcementEnabled}} ENFORCEMENT=1{{end}}
    ```
 {{if .enforcementEnabled}}
    `ENFORCEMENT=1` writes `EnforcementEnabled` to the registry, which the hook
@@ -45,7 +45,7 @@ Everything below needs an Administrator PowerShell.
   managed local-agent hooks — machine policy plus the files of every user
   profile on the device, signed in or not — and restores any that are missing
   or modified, at most every
-  {{if .hookIntervalMinutes}}{{.hookIntervalMinutes}}{{else}}15{{end}} minutes
+  {{if index $ "hookIntervalMinutes"}}{{.hookIntervalMinutes}}{{else}}15{{end}} minutes
   (`HookIntervalMinutes`, default 15), and immediately after a restart, a new
   user's first logon, an upgrade, or a change to `EnforcementEnabled`. It reads
   both settings from the registry on every run, so changing them there takes
@@ -134,7 +134,7 @@ yourself.
    Set-ItemProperty -Path $key -Name ServerURL -Value "{{.serverURL}}"
    Set-ItemProperty -Path $key -Name EnrollmentKey -Value "REPLACE_WITH_ENROLLMENT_KEY"
    Set-ItemProperty -Path $key -Name ScanIntervalMinutes -Value "{{.scanIntervalMinutes}}"
-{{- if .hookIntervalMinutes}}
+{{- if index $ "hookIntervalMinutes"}}
    Set-ItemProperty -Path $key -Name HookIntervalMinutes -Value "{{.hookIntervalMinutes}}"
 {{- end}}
    Set-ItemProperty -Path $key -Name EnforcementEnabled -Type DWord -Value {{if .enforcementEnabled}}1{{else}}0{{end}}

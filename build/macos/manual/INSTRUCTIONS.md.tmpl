@@ -17,7 +17,7 @@ Everything below needs an administrator account.
    sudo defaults write /Library/Preferences/ai.obot.obot-sentry ServerURL -string "{{.serverURL}}"
    sudo defaults write /Library/Preferences/ai.obot.obot-sentry EnrollmentKey -string "REPLACE_WITH_ENROLLMENT_KEY"
    sudo defaults write /Library/Preferences/ai.obot.obot-sentry ScanIntervalMinutes -int {{.scanIntervalMinutes}}
-{{- if .hookIntervalMinutes}}
+{{- if index $ "hookIntervalMinutes"}}
    sudo defaults write /Library/Preferences/ai.obot.obot-sentry HookIntervalMinutes -int {{.hookIntervalMinutes}}
 {{- end}}
    sudo defaults write /Library/Preferences/ai.obot.obot-sentry EnforcementEnabled -bool {{if .enforcementEnabled}}true{{else}}false{{end}}
@@ -54,7 +54,7 @@ Everything below needs an administrator account.
   at load and polls every 5 minutes. It checks the managed local-agent hooks —
   machine policy plus the files of every local user, signed in or not — and
   restores any that are missing or modified, at most every
-  {{if .hookIntervalMinutes}}{{.hookIntervalMinutes}}{{else}}15{{end}} minutes
+  {{if index $ "hookIntervalMinutes"}}{{.hookIntervalMinutes}}{{else}}15{{end}} minutes
   (`HookIntervalMinutes`, default 15), and immediately after a restart, a new
   user's first login, an upgrade, or a change to `EnforcementEnabled`. It reads
   both settings from step 1 on every run, so changing them there takes effect
@@ -139,6 +139,9 @@ Install `obot-sentry` by hand to run one-off scans or install hooks yourself.
    sudo defaults write /Library/Preferences/ai.obot.obot-sentry ServerURL -string "{{.serverURL}}"
    sudo defaults write /Library/Preferences/ai.obot.obot-sentry EnrollmentKey -string "REPLACE_WITH_ENROLLMENT_KEY"
    sudo defaults write /Library/Preferences/ai.obot.obot-sentry ScanIntervalMinutes -int {{.scanIntervalMinutes}}
+{{- if index $ "hookIntervalMinutes"}}
+   sudo defaults write /Library/Preferences/ai.obot.obot-sentry HookIntervalMinutes -int {{.hookIntervalMinutes}}
+{{- end}}
    sudo defaults write /Library/Preferences/ai.obot.obot-sentry EnforcementEnabled -bool {{if .enforcementEnabled}}true{{else}}false{{end}}
    ```
 

@@ -53,7 +53,7 @@
 								<key>EnrollmentKey</key>
 								<string>REPLACE_WITH_ENROLLMENT_KEY</string>
 								<key>ScanIntervalMinutes</key>
-								<integer>{{.scanIntervalMinutes}}</integer>{{if .hookIntervalMinutes}}
+								<integer>{{.scanIntervalMinutes}}</integer>{{if index $ "hookIntervalMinutes"}}
 								<key>HookIntervalMinutes</key>
 								<integer>{{.hookIntervalMinutes}}</integer>{{end}}
 								<key>EnforcementEnabled</key>
