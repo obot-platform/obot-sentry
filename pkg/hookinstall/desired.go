@@ -266,9 +266,10 @@ type kiroDocument struct {
 // those cases into a block. An allowed call exits 0 and is unaffected. That is
 // checked with sh on macOS (Kiro 1.6.32, Kiro CLI 3.8.1). On Windows the shell
 // is taken to be cmd.exe (see windowsUsesCallOperator), where the same text
-// means the same thing, but it has not been tried there. It does not cover Kiro's own hook timeout:
-// Kiro kills the shell and lets the call run, which is why enforce gives up and
-// exits 2 well inside that timeout.
+// means the same thing, but it has not been tried there.
+//
+// It does not cover Kiro's own hook timeout: Kiro kills the shell and lets the
+// call run, which is why enforce gives up and exits 2 well inside that timeout.
 const kiroFailClosedSuffix = " || exit 2"
 
 // kiroPostToolUse is Kiro's post-tool trigger. Kiro has no failure trigger, so
