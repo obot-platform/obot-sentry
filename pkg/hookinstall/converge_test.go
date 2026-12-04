@@ -13,7 +13,7 @@ import (
 func destFor(t *testing.T, agent localagent.Agent, format Format) Destination {
 	t.Helper()
 	for _, d := range Destinations("darwin") {
-		if d.Agent == agent && d.Format == format && !d.ManagedSettings {
+		if d.Agent == agent && d.Format == format && !d.SettingsOnly {
 			return d
 		}
 	}

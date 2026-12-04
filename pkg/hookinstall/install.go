@@ -448,7 +448,7 @@ var unitTimeout = 2 * time.Minute
 // converge commits the machine-scoped destinations before reading any user's
 // files, then each user independently, so no user's files can hold back
 // machine policy or another user. A machine-scope preflight failure aborts the
-// run before any write.
+// run before any write, except in a SettingsOnly file, which fails alone.
 func converge(ctx context.Context, plan Plan) ([]Result, error) {
 	if plan.read == nil {
 		plan.read = readConfig
@@ -579,21 +579,22 @@ func buildChanges(ctx context.Context, plan Plan) ([]plannedChange, error) {
 		}
 	}
 
-	// A managed settings file is planned on its own, like a user's files
-	// below: see Destination.ManagedSettings.
-	var strict, independent []Destination
+	// A SettingsOnly file is planned on its own, like a user's files below
+	// (see Destination.SettingsOnly), after the hook files, whose failure
+	// aborts the machine scope.
+	var hookFiles, settingsFiles []Destination
 	for _, d := range machine {
-		if d.ManagedSettings {
-			independent = append(independent, d)
+		if d.SettingsOnly {
+			settingsFiles = append(settingsFiles, d)
 		} else {
-			strict = append(strict, d)
+			hookFiles = append(hookFiles, d)
 		}
 	}
-	changes, err := planDestinations(ctx, plan, strict, nil)
+	changes, err := planDestinations(ctx, plan, hookFiles, nil)
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range independent {
+	for _, d := range settingsFiles {
 		c, err := planDestination(ctx, plan, d, nil)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -644,6 +645,12 @@ func planDestination(ctx context.Context, plan Plan, d Destination, u *TargetUse
 	abs, err := d.ResolvePath(u)
 	if err != nil {
 		return plannedChange{}, err
+	}
+	if d.SettingsOnly && (plan.Uninstall || !plan.Enforce) {
+		// Nothing is written to the file in these runs, so it is not read
+		// either: a file the reader refuses (a symlink, an oversized file) is
+		// the administrator's business until a run has something to set in it.
+		return plannedChange{dest: d, user: u, absPath: abs, status: StatusUnchanged}, nil
 	}
 	existing, existed, err := plan.reader()(d.Scope, u, abs)
 	if err != nil {

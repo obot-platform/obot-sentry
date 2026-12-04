@@ -20,12 +20,17 @@ type Destination struct {
 	// and never writes new ones, so an upgraded machine does not keep running a
 	// hook from both the old location and the new one.
 	Retired bool
-	// ManagedSettings marks an agent's own administrator settings file, as
-	// opposed to a file of hooks. It selects the settings writer for the agent,
-	// and a failure to plan it gets a failed row of its own: the file is
-	// usually an administrator's, and one obot-sentry cannot edit must not stop
-	// the other agents' hooks from being installed.
-	ManagedSettings bool
+	// SettingsOnly marks a file obot-sentry puts a setting in and no hooks. It
+	// is someone else's file, usually an administrator's, which sets it apart
+	// from the files obot-sentry's hooks live in (Claude Code's managed
+	// settings among them, which is not marked). The mark has three effects:
+	//
+	//   - mergeConfig uses the agent's settings writer, not its hook writer;
+	//   - the file is read only when a run would change it, and a failure to
+	//     plan it gets a failed row of its own, so that a file obot-sentry
+	//     cannot edit does not stop the other agents' hooks;
+	//   - uninstall leaves it alone, because the setting carries no marker.
+	SettingsOnly bool
 }
 
 // ResolvePath turns a destination model into the concrete path to converge on this
@@ -97,7 +102,8 @@ const (
 
 // Destinations returns the full, ordered set of managed destinations for goos:
 // the five agent hook files, the VS Code user-settings file, the retired
-// Claude Code user-settings file, and Kiro's managed settings file. Only the darwin and windows layouts are
+// Claude Code user-settings file, and Kiro's managed settings file. Only the
+// darwin and windows layouts are
 // defined; other platforms return nil and are rejected earlier by the platform
 // check.
 func Destinations(goos string) []Destination {
@@ -111,7 +117,7 @@ func Destinations(goos string) []Destination {
 			{Agent: localagent.Cursor, Label: localagent.Cursor.DisplayName(), Scope: ScopeMachine, Format: FormatJSON, Abs: "/Library/Application Support/Cursor/hooks.json"},
 			{Agent: localagent.VSCode, Label: "VS Code settings", Scope: ScopeUser, Format: FormatJSONC, Rel: "Library/Application Support/Code/User/settings.json"},
 			{Agent: localagent.Kiro, Label: localagent.Kiro.DisplayName(), Scope: ScopeUser, Format: FormatJSON, Rel: kiroHookRel},
-			{Agent: localagent.Kiro, Label: kiroManagedSettingsLabel, Scope: ScopeMachine, Format: FormatJSON, Abs: kiroManagedSettingsDarwin, ManagedSettings: true},
+			{Agent: localagent.Kiro, Label: kiroManagedSettingsLabel, Scope: ScopeMachine, Format: FormatJSON, Abs: kiroManagedSettingsDarwin, SettingsOnly: true},
 		}
 	case "windows":
 		pd := windowsProgramData()
@@ -123,7 +129,7 @@ func Destinations(goos string) []Destination {
 			{Agent: localagent.Cursor, Label: localagent.Cursor.DisplayName(), Scope: ScopeMachine, Format: FormatJSON, Abs: winJoin(pd, "Cursor", "hooks.json")},
 			{Agent: localagent.VSCode, Label: "VS Code settings", Scope: ScopeUser, Format: FormatJSONC, Rel: "AppData/Roaming/Code/User/settings.json"},
 			{Agent: localagent.Kiro, Label: localagent.Kiro.DisplayName(), Scope: ScopeUser, Format: FormatJSON, Rel: kiroHookRel},
-			{Agent: localagent.Kiro, Label: kiroManagedSettingsLabel, Scope: ScopeMachine, Format: FormatJSON, Abs: kiroManagedSettingsWindows, ManagedSettings: true},
+			{Agent: localagent.Kiro, Label: kiroManagedSettingsLabel, Scope: ScopeMachine, Format: FormatJSON, Abs: kiroManagedSettingsWindows, SettingsOnly: true},
 		}
 	default:
 		return nil

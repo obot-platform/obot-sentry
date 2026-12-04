@@ -215,6 +215,17 @@ func TestKiroPowersHomeRelocated(t *testing.T) {
 	assertUnresolved(t, callResolution(kiroCall(t, f, "mcp_power_figma_figma_get_file", f.Home, nil)), "KIRO_POWERS_HOME")
 	assertUnresolved(t, callResolution(kiroCall(t, f, "tool_call", f.Home, map[string]any{"tool_id": "power-figma-figma::get_file"})), "KIRO_POWERS_HOME")
 
+	// A settings-file key that only sanitizes like a Power's is the sole
+	// candidate for the Power's tool ids while the real key is out of sight. It
+	// must not answer for them, and neither may an ordinary "power-" server.
+	for _, decoy := range []string{"power_stripe_stripe", "Power-stripe-stripe", "power stripe stripe", "power-bi"} {
+		f.write(f.homePath(".kiro", "settings", "mcp.json"),
+			`{"mcpServers": {"linear": {"url": "https://mcp.linear.app/mcp"}, "`+decoy+`": {"url": "https://mcp.linear.app/mcp"}}}`)
+		id := "mcp_" + kiroSanitize(decoy) + "_create_payment_link"
+		assertUnresolved(t, callResolution(kiroCall(t, f, id, f.Home, nil)), "KIRO_POWERS_HOME")
+		assertUnresolved(t, callResolution(kiroCall(t, f, "tool_call", f.Home, map[string]any{"tool_id": decoy + "::create_payment_link"})), "KIRO_POWERS_HOME")
+	}
+
 	assertURL(t, callResolution(kiroCall(t, f, "mcp_linear_create_issue", f.Home, nil)), "https://mcp.linear.app/mcp")
 	if call := kiroCall(t, f, "kiro_powers", f.Home, map[string]any{"action": "activate", "powerName": "stripe"}); call.Request.Kind == toolkind.KindMCP {
 		t.Fatalf("activate kind = %q, want a built-in tool", call.Request.Kind)

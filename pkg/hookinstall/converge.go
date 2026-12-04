@@ -18,7 +18,8 @@ import (
 // agent, then decides the per-destination Status by comparing the merged result
 // to the original.
 //
-// Every merge follows the same shape:
+// Every merge but Kiro's follows the same shape (mergeKiro replaces its file
+// whole, and mergeKiroManagedSettings sets one value in a file of settings):
 //
 //   - a missing or empty file is written fresh from the typed desired document,
 //     using the canonical two-space serializer so a new file is human-readable;
@@ -30,9 +31,10 @@ import (
 //     unchanged, and an already-current file is not rewritten (so a second run
 //     is byte-identical).
 //
-// Ownership of an existing entry is the only signal for updated-vs-installed:
-// a file that already carried an obot-sentry hook is "updated", one that did not is
-// "installed".
+// Ownership of an existing entry is the signal for updated-vs-installed: a
+// file that already carried an obot-sentry hook is "updated", one that did not
+// is "installed". The two settings files carry no marker, so there an existing
+// managed key is the signal.
 
 // ---
 
@@ -63,8 +65,10 @@ func mergeConfig(d Destination, existing []byte, exe, goos string, enforcing boo
 		return mergeVSCodeSettings(existing)
 	case d.Agent == localagent.VSCode:
 		return mergeVSCodeHook(existing, exe, goos)
-	case d.Agent == localagent.Kiro && d.ManagedSettings:
+	case d.SettingsOnly && d.Agent == localagent.Kiro:
 		return mergeKiroManagedSettings(existing, enforcing)
+	case d.SettingsOnly:
+		return mergeOutcome{}, fmt.Errorf("no settings writer for destination %q", d.Label)
 	case d.Agent == localagent.Kiro:
 		return mergeKiro(existing, exe, goos, enforcing)
 	default:
@@ -77,7 +81,7 @@ func removeConfig(d Destination, existing []byte) (mergeOutcome, error) {
 	switch {
 	case d.Agent == localagent.VSCode && d.Format == FormatJSONC:
 		return mergeOutcome{data: existing, status: StatusUnchanged}, nil
-	case d.ManagedSettings:
+	case d.SettingsOnly:
 		// The setting carries no marker and the file is the administrator's,
 		// so, like the VS Code settings, it is left as it is.
 		return mergeOutcome{data: existing, status: StatusUnchanged}, nil
@@ -423,36 +427,41 @@ func mergeKiro(existing []byte, exe, goos string, enforcing bool) (mergeOutcome,
 // removeKiroHooks removes every owned entry from the Kiro hook file. The file
 // is left in place even when that empties it: Kiro rejects an empty hooks
 // array as invalid and loads nothing from it, which is the intended result.
+// A file with no hooks array to filter (not JSON, not an object, hooks of
+// another type) is left as it is for the same reason: Kiro loads nothing from
+// it, and install would have replaced it rather than fail.
 func removeKiroHooks(existing []byte) (mergeOutcome, error) {
+	unchanged := mergeOutcome{data: existing, status: StatusUnchanged}
 	if isEmptyConfig(existing) {
-		return mergeOutcome{data: existing, status: StatusUnchanged}, nil
+		return unchanged, nil
 	}
 	cfg, err := parseJSONConfig(existing)
 	if err != nil {
-		return mergeOutcome{}, err
+		return unchanged, nil
 	}
 	obj, err := cfg.object()
 	if err != nil {
-		return mergeOutcome{}, err
+		return unchanged, nil
 	}
 	hooksValue := objectMember(obj, "hooks")
 	if hooksValue == nil {
-		return mergeOutcome{data: existing, status: StatusUnchanged}, nil
+		return unchanged, nil
 	}
 	hooks, ok := asArray(hooksValue)
 	if !ok {
-		return mergeOutcome{}, fmt.Errorf("config member %q is %s, want a JSON array", "hooks", kindName(hooksValue.Value))
+		return unchanged, nil
 	}
 	removed := filterKiro(hooks, isOwnedCommand)
 	if removed == 0 {
-		return mergeOutcome{data: existing, status: StatusUnchanged}, nil
+		return unchanged, nil
 	}
 	return mergeOutcome{data: cfg.pack(), status: StatusRemoved, removed: removed, write: true}, nil
 }
 
 // filterKiro removes the hooks whose action.command matches owned, returning
 // the count removed. Entries that aren't objects, or whose action isn't a
-// command, are someone else's and stay.
+// command, are not counted as owned. Uninstall keeps them; install replaces
+// the whole file (see mergeKiro).
 func filterKiro(arr *hujson.Array, owned func(string) bool) int {
 	removed := 0
 	kept := arr.Elements[:0]
@@ -497,13 +506,16 @@ const (
 // KIRO_HOME holds.
 //
 // The file is an administrator's as much as obot-sentry's, and Kiro is strict
-// about it: it rejects a file with a member it does not know, and denies every
-// tool call when the file has "settings" without a "rules" array. So only the
-// one setting is written, an absent rules array is added empty (no rules), and
-// everything else in the file is kept as it is. A file that is not strict
-// JSON, or whose settings or rules have another type, is not edited: Kiro
-// already refuses such a file, and replacing an administrator's rules is not
-// obot-sentry's call. That is reported as an error.
+// about it: its documentation says a file with a member it does not know is
+// rejected, and it denies every tool call when the file has "settings" without
+// a "rules" array. So only the one setting is written, an absent rules array
+// is added empty (no rules), and everything else in the file is kept as it is,
+// whether or not Kiro accepts it: obot-sentry does not judge the rest of an
+// administrator's file. A file that is not strict JSON, that repeats a key so
+// that the edit would not take, or whose settings or rules have another type,
+// is not edited: replacing an administrator's rules is not obot-sentry's call.
+// That is reported as an error. A file holding only white space is written
+// fresh.
 //
 // With enforcement off nothing is written and an existing setting is left in
 // place: it carries no marker, so it cannot be told from one an administrator
@@ -577,9 +589,15 @@ type kiroManagedState struct {
 // decodeKiroManagedSettings reads the file as strict JSON, the way Kiro does,
 // and refuses a shape obot-sentry will not edit.
 func decodeKiroManagedSettings(data []byte) (kiroManagedState, error) {
+	switch {
+	case bytes.HasPrefix(data, []byte(utf8BOM)):
+		return kiroManagedState{}, errors.New("the file starts with a UTF-8 byte-order mark, so obot-sentry will not edit it; save it as UTF-8 without a byte-order mark (Windows PowerShell's -Encoding UTF8 adds one)")
+	case bytes.HasPrefix(data, []byte{0xFF, 0xFE}), bytes.HasPrefix(data, []byte{0xFE, 0xFF}):
+		return kiroManagedState{}, errors.New("the file is UTF-16, so obot-sentry will not edit it; save it as UTF-8 without a byte-order mark (Windows PowerShell's Out-File and > write UTF-16)")
+	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(data, &doc); err != nil || doc == nil {
-		return kiroManagedState{}, errors.New("the file is not a JSON object, so Kiro does not apply it and obot-sentry will not edit it; fix or remove it")
+		return kiroManagedState{}, errors.New("the file is not a JSON object, so obot-sentry will not edit it; fix or remove it")
 	}
 	var state kiroManagedState
 	if raw, ok := doc[kiroSettingsKey]; ok {

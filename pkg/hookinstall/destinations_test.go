@@ -44,7 +44,7 @@ func TestDestinationsModel(t *testing.T) {
 			{Agent: localagent.Cursor, Label: "Cursor", Scope: ScopeMachine, Format: FormatJSON, Abs: "/Library/Application Support/Cursor/hooks.json"},
 			{Agent: localagent.VSCode, Label: "VS Code settings", Scope: ScopeUser, Format: FormatJSONC, Rel: "Library/Application Support/Code/User/settings.json"},
 			{Agent: localagent.Kiro, Label: "Kiro", Scope: ScopeUser, Format: FormatJSON, Rel: ".kiro/hooks/obot-sentry.json"},
-			{Agent: localagent.Kiro, Label: "Kiro managed settings", Scope: ScopeMachine, Format: FormatJSON, Abs: "/Library/Application Support/Kiro/managed-settings.json", ManagedSettings: true},
+			{Agent: localagent.Kiro, Label: "Kiro managed settings", Scope: ScopeMachine, Format: FormatJSON, Abs: "/Library/Application Support/Kiro/managed-settings.json", SettingsOnly: true},
 		}
 		assertDestinations(t, dests, want)
 	})
@@ -63,7 +63,7 @@ func TestDestinationsModel(t *testing.T) {
 			{Agent: localagent.VSCode, Label: "VS Code settings", Scope: ScopeUser, Format: FormatJSONC, Rel: "AppData/Roaming/Code/User/settings.json"},
 			{Agent: localagent.Kiro, Label: "Kiro", Scope: ScopeUser, Format: FormatJSON, Rel: ".kiro/hooks/obot-sentry.json"},
 			// Fixed on drive C:, like Claude Code's: Kiro does not follow %ProgramData%.
-			{Agent: localagent.Kiro, Label: "Kiro managed settings", Scope: ScopeMachine, Format: FormatJSON, Abs: `C:\ProgramData\Kiro\managed-settings.json`, ManagedSettings: true},
+			{Agent: localagent.Kiro, Label: "Kiro managed settings", Scope: ScopeMachine, Format: FormatJSON, Abs: `C:\ProgramData\Kiro\managed-settings.json`, SettingsOnly: true},
 		}
 		assertDestinations(t, dests, want)
 	})

@@ -203,7 +203,7 @@ func TestKiroReenablesDisabledHook(t *testing.T) {
 func kiroManagedDest(t *testing.T, goos string) Destination {
 	t.Helper()
 	for _, d := range Destinations(goos) {
-		if d.Agent == localagent.Kiro && d.ManagedSettings {
+		if d.Agent == localagent.Kiro && d.SettingsOnly {
 			return d
 		}
 	}
@@ -352,12 +352,19 @@ func TestKiroManagedSettingsRefusesUnusableFile(t *testing.T) {
 // administrator's file it cannot edit fails on its own row, is left as it was,
 // and does not stop the other agents' hooks from being installed.
 func TestRunKiroManagedSettings(t *testing.T) {
-	run := func(t *testing.T, existing string) (string, string, string, error) {
+	run := func(t *testing.T, enforce bool, existing string) (string, string, string, error) {
 		t.Helper()
 		home := t.TempDir()
 		machineRoot := realTempDir(t)
 		managed := filepath.Join(machineRoot, "Kiro", "managed-settings.json")
-		if existing != "" {
+		switch existing {
+		case "":
+		case "<directory>":
+			// Something the reader refuses outright.
+			if err := os.MkdirAll(managed, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		default:
 			if err := os.MkdirAll(filepath.Dir(managed), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -369,7 +376,7 @@ func TestRunKiroManagedSettings(t *testing.T) {
 		var out bytes.Buffer
 		err := (&Installer{
 			GOOS:              "darwin",
-			Enforce:           true,
+			Enforce:           enforce,
 			Privilege:         func() error { return nil },
 			ResolveExe:        func() (string, error) { return macExe, nil },
 			ResolveUsers:      func() (UserSet, error) { return UserSet{Users: []*TargetUser{user}}, nil },
@@ -377,7 +384,7 @@ func TestRunKiroManagedSettings(t *testing.T) {
 			ResolveDestinations: func(goos string) []Destination {
 				return append(tempDestinations(machineRoot)(goos),
 					Destination{Agent: localagent.Kiro, Label: "Kiro", Scope: ScopeUser, Format: FormatJSON, Rel: kiroHookRel},
-					Destination{Agent: localagent.Kiro, Label: kiroManagedSettingsLabel, Scope: ScopeMachine, Format: FormatJSON, Abs: managed, ManagedSettings: true},
+					Destination{Agent: localagent.Kiro, Label: kiroManagedSettingsLabel, Scope: ScopeMachine, Format: FormatJSON, Abs: managed, SettingsOnly: true},
 				)
 			},
 			Out: &out,
@@ -388,7 +395,7 @@ func TestRunKiroManagedSettings(t *testing.T) {
 	}
 
 	t.Run("written", func(t *testing.T) {
-		summary, data, _, err := run(t, "")
+		summary, data, _, err := run(t, true, "")
 		if err != nil {
 			t.Fatalf("run: %v\n%s", err, summary)
 		}
@@ -400,7 +407,7 @@ func TestRunKiroManagedSettings(t *testing.T) {
 
 	t.Run("unusable file", func(t *testing.T) {
 		const existing = `{"rules": {}}`
-		summary, data, cursor, err := run(t, existing)
+		summary, data, cursor, err := run(t, true, existing)
 		if err == nil {
 			t.Fatalf("expected the run to report a failure:\n%s", summary)
 		}
@@ -414,4 +421,66 @@ func TestRunKiroManagedSettings(t *testing.T) {
 			t.Fatalf("summary does not show the failed row:\n%s", summary)
 		}
 	})
+
+	// With enforcement off nothing would be written, so the file is not read:
+	// one the reader refuses does not fail a run that has no use for it.
+	t.Run("enforcement off does not read the file", func(t *testing.T) {
+		for _, existing := range []string{"", "<directory>", `{"rules": {}}`} {
+			summary, data, _, err := run(t, false, existing)
+			if err != nil || strings.Contains(summary, string(StatusFailed)) {
+				t.Fatalf("existing %q: err = %v\n%s", existing, err, summary)
+			}
+			if existing == `{"rules": {}}` && data != existing {
+				t.Fatalf("the file was changed:\n%s", data)
+			}
+		}
+	})
+	t.Run("enforcement on reports a file it cannot read", func(t *testing.T) {
+		if summary, _, _, err := run(t, true, "<directory>"); err == nil {
+			t.Fatalf("expected a failure:\n%s", summary)
+		}
+	})
+}
+
+// TestKiroUninstallLeavesUnloadableFile: uninstall has nothing to remove from a
+// hook file with no hooks array, which Kiro does not load and install would
+// replace, so it reports the file unchanged instead of failing.
+func TestKiroUninstallLeavesUnloadableFile(t *testing.T) {
+	d := destFor(t, localagent.Kiro, FormatJSON)
+	for _, existing := range []string{`{"version":`, `[]`, `{"hooks": {}}`, `{"version": "v1"}`, ``} {
+		out, err := removeConfig(d, []byte(existing))
+		if err != nil {
+			t.Fatalf("%q: %v", existing, err)
+		}
+		if out.status != StatusUnchanged || out.write {
+			t.Fatalf("%q: status = %s, write = %v", existing, out.status, out.write)
+		}
+	}
+	// What install writes is still removed, the fail-closed command included.
+	fresh, err := mergeConfig(d, nil, macExe, "darwin", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := removeConfig(d, fresh.data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.status != StatusRemoved || out.removed != 2 || strings.Contains(string(out.data), managedMarker) {
+		t.Fatalf("uninstall = %+v\n%s", out, out.data)
+	}
+}
+
+// TestKiroManagedSettingsNamesTheEncoding: files saved by Windows PowerShell
+// are refused with a message that says what is wrong with them.
+func TestKiroManagedSettingsNamesTheEncoding(t *testing.T) {
+	d := kiroManagedDest(t, "windows")
+	for want, existing := range map[string]string{
+		"UTF-8 byte-order mark": "\ufeff" + `{"rules": []}`,
+		"UTF-16":                "\xff\xfe{\x00}\x00",
+	} {
+		_, err := mergeConfig(d, []byte(existing), winExe, "windows", true)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %v, want it to mention %s", err, want)
+		}
+	}
 }

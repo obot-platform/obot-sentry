@@ -237,6 +237,11 @@ func resolveKiro(ctx context.Context, cfg kiroConfig, env Env, target kiroTarget
 	// of the id. More than one candidate is two readings of one name, and like an
 	// mcp__ name that splits two ways (resolveSplits), picking one could report
 	// an allowlisted server for a call that went to another.
+	if kiroPowersRelocated(env) && strings.HasPrefix(target.id, kiroPowerIDPrefix) {
+		// Before any key is matched: the Power's own key is in the folder the
+		// hook does not read, so the only candidate here could be a look-alike.
+		return unresolved("", kiroPowersRelocatedReason(env, target.id)), target.id
+	}
 	keys := kiroCandidateKeys(ctx, cfg, target.id)
 	switch len(keys) {
 	case 0:
@@ -354,13 +359,11 @@ func resolveKiroKey(ctx context.Context, cfg kiroConfig, env Env, key string, tr
 	if cfg.incomplete != "" {
 		return unresolved(key, cfg.incomplete)
 	}
+	if kiroPowersRelocated(env) && strings.HasPrefix(kiroServerPrefix(key), kiroPowerIDPrefix) {
+		return unresolved(key, kiroPowersRelocatedReason(env, key))
+	}
 	names := lookup{names: []string{key}}
 	if strings.HasPrefix(key, kiroPowerKeyPrefix) {
-		if dir := env.getenv(kiroPowersHomeEnv); dir != "" {
-			return unresolved(key, fmt.Sprintf(
-				"Kiro was started with %s set to %q, so it loads Powers from there and not from this account's .kiro/powers folder, and which server %q is cannot be determined; start Kiro without %s",
-				kiroPowersHomeEnv, dir, key, kiroPowersHomeEnv))
-		}
 		peers := cfg.all()
 		for i := range peers {
 			peers[i].rank = 0
@@ -403,13 +406,35 @@ const kiroPowerKeyPrefix = "power-"
 // kiroPowersHomeEnv relocates the directory the Kiro IDE installs and loads
 // Powers from (~/.kiro/powers by default). Kiro treats an empty value as unset.
 // Hooks still load from ~/.kiro/hooks when it is set, and a hook inherits it
-// from Kiro (Kiro 1.6.32), so the hook can see that the Powers it would read
-// are not the ones Kiro loaded. An Agent Plugins power defines its servers in
-// its own folder there, where an allowlisted power's name could be given
-// another server, so every Power server is unresolved while it is set. That
-// also blocks a legacy power, whose server is registered in the settings file
-// either way: the key does not say which kind of power it belongs to.
+// from Kiro (Kiro 1.6.32, macOS), so the hook can see that the Powers it would
+// read are not the ones Kiro loaded. An Agent Plugins power defines its servers
+// in its own folder there, where an allowlisted power's name could be given
+// another server.
 const kiroPowersHomeEnv = "KIRO_POWERS_HOME"
+
+// kiroPowerIDPrefix starts the tool id of every tool a Power's server has: the
+// sanitized form of kiroPowerKeyPrefix. Keys that only look like a Power's
+// ("power_x_y", "Power x y") produce it too.
+const kiroPowerIDPrefix = "mcp_power_"
+
+// kiroPowersRelocated reports whether Kiro was started with its Powers folder
+// moved. While it is, no server whose tool ids could be a Power's is resolved.
+// The test is on the sanitized id rather than the "power-" key: with the real
+// Power's key out of sight, a settings-file entry whose key sanitizes the same
+// way ("power_stripe_stripe") would otherwise be the only candidate for the
+// Power's tool ids and answer for it. That also leaves unresolved a legacy
+// power, whose server is in the settings file either way, and an ordinary
+// server whose name begins with "power" and a separator, such as "power-bi":
+// neither the key nor the id says which of these it is.
+func kiroPowersRelocated(env Env) bool {
+	return env.getenv(kiroPowersHomeEnv) != ""
+}
+
+func kiroPowersRelocatedReason(env Env, name string) string {
+	return fmt.Sprintf(
+		"Kiro was started with %s set to %q, so it loads Powers from there and not from this account's .kiro/powers folder, and whether %q is a Power's server cannot be determined; start Kiro without %s",
+		kiroPowersHomeEnv, env.getenv(kiroPowersHomeEnv), name, kiroPowersHomeEnv)
+}
 
 // kiroMaxWorkspaceRoots bounds how many roots a session file can add.
 const kiroMaxWorkspaceRoots = 64

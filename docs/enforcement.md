@@ -18,7 +18,7 @@ Each agent names servers differently:
 
 A Kiro Power's MCP tools run through Kiro's `kiro_powers` tool, with the Power, server, and tool named in the call's input. The hook reports the server as `power-<power>-<server>`, which is the name Kiro registers it under. It reads the server from the `powers` section of `~/.kiro/settings/mcp.json`, and from the `mcp.json` of each Power installed under `~/.kiro/powers`.
 
-The hook leaves every Power server unresolved, so its calls are blocked, when Kiro was started with `KIRO_POWERS_HOME` set. Kiro then loads Powers from that folder, and the hook cannot tell whether a Power there defines the same server as the one in `~/.kiro/powers`. Start Kiro without the variable.
+When Kiro was started with `KIRO_POWERS_HOME` set, it loads Powers from that folder, and the hook cannot tell whether a Power there defines the same server as the one in `~/.kiro/powers`. The hook then leaves unresolved every server whose name is `power`, or starts with `power` and a hyphen, underscore, or space, in any letter case, so its calls are blocked. That covers every Power server, and an ordinary server with such a name, for example `power-bi`. Start Kiro without the variable.
 
 ## `npx` and `uvx` packages
 

@@ -50,7 +50,8 @@ const (
 
 // Format is the on-disk encoding of a destination file. It selects the merge
 // engine used when the config editors land: JSON/JSONC files are edited with a
-// comment-preserving AST, TOML with a decode/re-encode cycle.
+// comment-preserving AST, TOML with a decode/re-encode cycle. Kiro's hook file
+// is the exception: it is replaced whole (see mergeKiro).
 type Format string
 
 const (
