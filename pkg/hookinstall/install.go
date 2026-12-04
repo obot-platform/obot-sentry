@@ -567,7 +567,8 @@ func failedRows(dests []Destination, u *TargetUser, err error) []Result {
 
 // buildChanges reads and merges every destination in memory. A machine
 // destination that fails, or a cancelled ctx, returns an error; a user
-// destination that fails gets a failed row of its own.
+// destination or a managed settings file that fails gets a failed row of its
+// own.
 func buildChanges(ctx context.Context, plan Plan) ([]plannedChange, error) {
 	var machine, perUser []Destination
 	for _, d := range plan.Destinations {
@@ -578,9 +579,29 @@ func buildChanges(ctx context.Context, plan Plan) ([]plannedChange, error) {
 		}
 	}
 
-	changes, err := planDestinations(ctx, plan, machine, nil)
+	// A managed settings file is planned on its own, like a user's files
+	// below: see Destination.ManagedSettings.
+	var strict, independent []Destination
+	for _, d := range machine {
+		if d.ManagedSettings {
+			independent = append(independent, d)
+		} else {
+			strict = append(strict, d)
+		}
+	}
+	changes, err := planDestinations(ctx, plan, strict, nil)
 	if err != nil {
 		return nil, err
+	}
+	for _, d := range independent {
+		c, err := planDestination(ctx, plan, d, nil)
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			c = plannedChange{dest: d, absPath: d.Abs, err: err}
+		}
+		changes = append(changes, c)
 	}
 	for _, u := range plan.Users {
 		// Each of a user's destinations is planned on its own: one file the

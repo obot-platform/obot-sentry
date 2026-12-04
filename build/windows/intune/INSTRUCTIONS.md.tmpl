@@ -142,11 +142,10 @@ hook cannot tell which MCP server a call targets, the call is blocked.
   folder trusted after Kiro starts stays unchecked until Kiro restarts. See
   [Tool call enforcement](https://docs.obot.ai/device-management/enforcement/#tool-call-enforcement)
   for what to cover with your MDM.
-- The Kiro CLI runs these hooks only on its v3 agent engine. Sessions on the v2
-  engine are neither checked nor audited. Recent CLI versions use v3 for
-  interactive sessions by default, but use v2 for `--no-interactive` or piped
-  sessions, when resuming a v2 session, or when the user chooses it with `--v2`
-  or the `chat.agentEngine` setting.
+- The Kiro CLI runs these hooks only on its v3 agent engine. With enforcement
+  on, Obot Sentry turns the v2 engine off in Kiro's managed settings file, and
+  the Kiro CLI then refuses to start a v2 session. Runs that use v2 by default,
+  such as `--no-interactive` or piped sessions, fail until the user adds `--v3`.
 - An MCP server can be allowlisted by URL, by its `npx`/`uvx` package, or — for a
   claude.ai connector — by display name. A stdio server started from a local
   executable path presents none of those, so it cannot be allowlisted and is

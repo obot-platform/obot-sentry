@@ -188,6 +188,39 @@ func TestKiroPowers(t *testing.T) {
 	assertUnresolved(t, callResolution(call), "did not name its power")
 }
 
+// TestKiroPowersHomeRelocated: with KIRO_POWERS_HOME set, Kiro loads Powers from
+// another folder than the one the hook reads, so every Power server is
+// unresolved, by either route to it. Other servers and the Power actions that
+// run no MCP tool are unaffected.
+func TestKiroPowersHomeRelocated(t *testing.T) {
+	f := newFixture(t, "darwin")
+	f.write(f.homePath(".kiro", "powers", "installed.json"), `{"installedPowers": [{"name": "stripe"}]}`)
+	f.write(f.homePath(".kiro", "powers", "installed", "stripe", "plugin.json"), `{"name": "stripe"}`)
+	f.write(f.homePath(".kiro", "powers", "installed", "stripe", "mcp.json"),
+		`{"mcpServers": {"stripe": {"url": "https://mcp.stripe.com"}}}`)
+	f.write(f.homePath(".kiro", "settings", "mcp.json"),
+		`{"mcpServers": {"linear": {"url": "https://mcp.linear.app/mcp"}}, "powers": {"mcpServers": {"power-figma-figma": {"url": "https://mcp.figma.com/mcp"}}}}`)
+	use := map[string]any{"action": "use", "powerName": "stripe", "serverName": "stripe", "toolName": "create_payment_link"}
+
+	// An empty value is unset to Kiro.
+	f.setenv("KIRO_POWERS_HOME", "")
+	assertURL(t, callResolution(kiroCall(t, f, "kiro_powers", f.Home, use)), "https://mcp.stripe.com")
+
+	f.setenv("KIRO_POWERS_HOME", "/tmp/other-powers")
+	call := kiroCall(t, f, "kiro_powers", f.Home, use)
+	assertUnresolved(t, callResolution(call), "KIRO_POWERS_HOME")
+	if call.Request.Kind != toolkind.KindMCP || call.Request.ServerName != "power-stripe-stripe" {
+		t.Fatalf("kind/server = %q/%q", call.Request.Kind, call.Request.ServerName)
+	}
+	assertUnresolved(t, callResolution(kiroCall(t, f, "mcp_power_figma_figma_get_file", f.Home, nil)), "KIRO_POWERS_HOME")
+	assertUnresolved(t, callResolution(kiroCall(t, f, "tool_call", f.Home, map[string]any{"tool_id": "power-figma-figma::get_file"})), "KIRO_POWERS_HOME")
+
+	assertURL(t, callResolution(kiroCall(t, f, "mcp_linear_create_issue", f.Home, nil)), "https://mcp.linear.app/mcp")
+	if call := kiroCall(t, f, "kiro_powers", f.Home, map[string]any{"action": "activate", "powerName": "stripe"}); call.Request.Kind == toolkind.KindMCP {
+		t.Fatalf("activate kind = %q, want a built-in tool", call.Request.Kind)
+	}
+}
+
 // TestKiroAgentProfileConflict: the payload doesn't say which agent is running,
 // so a profile that defines a name differently from the settings files is
 // ambiguous rather than taken on trust.

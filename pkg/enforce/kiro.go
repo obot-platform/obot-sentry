@@ -356,6 +356,11 @@ func resolveKiroKey(ctx context.Context, cfg kiroConfig, env Env, key string, tr
 	}
 	names := lookup{names: []string{key}}
 	if strings.HasPrefix(key, kiroPowerKeyPrefix) {
+		if dir := env.getenv(kiroPowersHomeEnv); dir != "" {
+			return unresolved(key, fmt.Sprintf(
+				"Kiro was started with %s set to %q, so it loads Powers from there and not from this account's .kiro/powers folder, and which server %q is cannot be determined; start Kiro without %s",
+				kiroPowersHomeEnv, dir, key, kiroPowersHomeEnv))
+		}
 		peers := cfg.all()
 		for i := range peers {
 			peers[i].rank = 0
@@ -394,6 +399,17 @@ func resolveKiroKey(ctx context.Context, cfg kiroConfig, env Env, key string, tr
 
 // kiroPowerKeyPrefix starts every server key Kiro registers for a Power.
 const kiroPowerKeyPrefix = "power-"
+
+// kiroPowersHomeEnv relocates the directory the Kiro IDE installs and loads
+// Powers from (~/.kiro/powers by default). Kiro treats an empty value as unset.
+// Hooks still load from ~/.kiro/hooks when it is set, and a hook inherits it
+// from Kiro (Kiro 1.6.32), so the hook can see that the Powers it would read
+// are not the ones Kiro loaded. An Agent Plugins power defines its servers in
+// its own folder there, where an allowlisted power's name could be given
+// another server, so every Power server is unresolved while it is set. That
+// also blocks a legacy power, whose server is registered in the settings file
+// either way: the key does not say which kind of power it belongs to.
+const kiroPowersHomeEnv = "KIRO_POWERS_HOME"
 
 // kiroMaxWorkspaceRoots bounds how many roots a session file can add.
 const kiroMaxWorkspaceRoots = 64

@@ -226,7 +226,8 @@ func desiredVSCode(exe, goos string) vscodeDocument {
 //
 // Kiro only blocks a PreToolUse call on exit code 2. A timeout, a launch failure,
 // or any other exit lets the call run, so unlike Cursor there is no failClosed to
-// set here: the enforce command fails closed by exiting 2 itself.
+// set here: the enforce command fails closed by exiting 2 itself, and
+// kiroFailClosedSuffix covers the cases where it cannot.
 
 const (
 	kiroHookVersion = "v1"
@@ -257,6 +258,17 @@ type kiroDocument struct {
 	Hooks   []kiroHook `json:"hooks"`
 }
 
+// kiroFailClosedSuffix ends the enforcement hook's command. Kiro lets a call
+// run on every exit code but 2, so an enforce command that never starts (the
+// binary is missing or not executable, exit 127 or 126) or dies before it
+// answers (killed, exit 137) would allow the call. Kiro runs the command
+// through a shell, sh on macOS and cmd.exe on Windows, and both read this as
+// "on any failure, exit 2", which turns those cases into a block. An allowed
+// call exits 0 and is unaffected. It does not cover Kiro's own hook timeout:
+// Kiro kills the shell and lets the call run, which is why enforce gives up and
+// exits 2 well inside that timeout.
+const kiroFailClosedSuffix = " || exit 2"
+
 // kiroPostToolUse is Kiro's post-tool trigger. Kiro has no failure trigger, so
 // a failed tool call is audited through PostToolUse along with every other.
 const kiroPostToolUse = "PostToolUse"
@@ -278,7 +290,9 @@ func desiredKiro(exe, goos string, enforcing bool) kiroDocument {
 		},
 	}
 	for _, event := range preToolEvents(localagent.Kiro, enforcing) {
-		doc.Hooks = append(doc.Hooks, hook(kiroEnforceHookName, event, enforceCommandArgs(localagent.Kiro, event)))
+		h := hook(kiroEnforceHookName, event, enforceCommandArgs(localagent.Kiro, event))
+		h.Action.Command += kiroFailClosedSuffix
+		doc.Hooks = append(doc.Hooks, h)
 	}
 	return doc
 }

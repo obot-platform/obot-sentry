@@ -74,9 +74,23 @@ An MCP server can be allowlisted by URL, by `npx` or `uvx` package, or by displa
 
 ### Limits
 
-Kiro's hook file is in the user's home folder, so the user can delete it. The hook job restores it within `HookIntervalMinutes`.
+Kiro's hook file is in the user's home folder, so the user can delete or change it. The hook job restores it within `HookIntervalMinutes`. `hook-install` replaces the whole file and keeps nothing else in it, because Kiro skips a hook file when any entry in it is invalid. Put your own Kiro hooks in another file in `~/.kiro/hooks`.
 
-Kiro runs no hooks in a workspace the user has not trusted or in a window with no folder open. A folder trusted after Kiro starts runs no hooks until Kiro restarts ([kirodotdev/Kiro#11884](https://github.com/kirodotdev/Kiro/issues/11884)). The Kiro CLI runs hooks only on its v3 agent engine. Recent CLI versions use v3 for interactive sessions by default. They use v2 for `--no-interactive` or piped sessions, when resuming a v2 session, or when the user chooses it with `--v2` or the `chat.agentEngine` setting. obot-sentry does not change the engine setting.
+Kiro blocks a tool call only when a hook exits with status 2. The enforcement hook's command ends in `|| exit 2`, so a missing or crashed `obot-sentry` binary blocks the call. If you remove the binary without running `hook-uninstall`, Kiro blocks every tool call until the hook file is removed. If the hook runs past Kiro's 30-second hook timeout, Kiro stops it and runs the call.
+
+When Kiro is started with `KIRO_POWERS_HOME` set, it loads Powers from that folder. The hook reads Powers from `~/.kiro/powers`, so it blocks every call to a Power's MCP server while the variable is set.
+
+A hook that runs after the enforcement hook can replace a tool call's input, and Kiro does not run the enforcement hook again. Kiro runs workspace hooks first, then the files in `~/.kiro/hooks` in name order. So a file there whose name sorts after `obot-sentry.json` can turn a Power call that runs no MCP tool into one that does.
+
+Kiro runs no hooks in a workspace the user has not trusted or in a window with no folder open. A folder trusted after Kiro starts runs no hooks until Kiro restarts ([kirodotdev/Kiro#11884](https://github.com/kirodotdev/Kiro/issues/11884)). The Kiro CLI runs hooks only on its v3 agent engine. Recent CLI versions use v3 for interactive sessions by default. They use v2 for `--no-interactive` or piped sessions, when resuming a v2 session, or when the user chooses it with `--v2` or the `chat.agentEngine` setting.
+
+With enforcement on, `hook-install` turns the v2 engine off. It sets `"cli_v2.enabled": false` under `settings` in Kiro's managed settings file, which users cannot change. The Kiro CLI then exits with status 5 when asked to start a v2 session, so runs that use v2 by default fail until the user adds `--v3`. With enforcement off, `hook-install` does not write the file, and v2 sessions are not audited.
+
+`hook-install` changes nothing else in that file. It adds an empty `rules` array when the file has none, because Kiro denies every tool call when the file has `settings` without `rules`. It does not edit a file that is not strict JSON, or one whose `settings` is not an object or whose `rules` is not an array. It reports that file as failed and still installs the other hooks. Kiro does not apply such a file either, so fix or remove it.
+
+An administrator can add permission rules to the same file. A rule such as `{"capability": "mcp", "effect": "deny", "match": ["*"], "exclude": ["linear/*"]}` in `rules` blocks MCP calls to every server not named in `exclude`. Kiro applies it where no hook runs: in an untrusted folder, in a window with no folder open, and when `KIRO_HOME` is set. It matches the server's name in the user's configuration, not its URL or package, so a user can give another server an allowed name.
+
+The setting and the rule were tested with Kiro 1.6.32 and Kiro CLI 3.8.1 on macOS.
 
 Claude Code ranks its managed settings sources in this order:
 
@@ -113,7 +127,7 @@ Before you remove the binary, run this as root, or from an elevated PowerShell o
 sudo obot-sentry hook-uninstall
 ```
 
-`hook-uninstall` removes every hook whose command contains `--managed-by obot-sentry` from the machine-wide files and from every local user's files. It leaves other hooks in place. Stop the scheduled hook job or uninstall the package afterward, or the next hook run installs the hooks again. Restart the agents to unload the hooks. Each configuration's `INSTRUCTIONS.md` under `build/` has the per-OS steps.
+`hook-uninstall` removes every hook whose command contains `--managed-by obot-sentry` from the machine-wide files and from every local user's files. It leaves other hooks in place, including any other entry in Kiro's `obot-sentry.json`. Stop the scheduled hook job or uninstall the package afterward, or the next hook run installs the hooks again. Restart the agents to unload the hooks. Each configuration's `INSTRUCTIONS.md` under `build/` has the per-OS steps.
 
 Obot Sentry writes to these files:
 
@@ -125,8 +139,9 @@ Obot Sentry writes to these files:
 | VS Code settings | `~/Library/Application Support/Code/User/settings.json` | `%APPDATA%\Code\User\settings.json` |
 | Cursor | `/Library/Application Support/Cursor/hooks.json` | `%ProgramData%\Cursor\hooks.json` |
 | Kiro | `~/.kiro/hooks/obot-sentry.json` | `%USERPROFILE%\.kiro\hooks\obot-sentry.json` |
+| Kiro managed settings, with enforcement on | `/Library/Application Support/Kiro/managed-settings.json` | `C:\ProgramData\Kiro\managed-settings.json` |
 
-`hook-uninstall` does not delete files. It also leaves four settings that carry no marker, because their earlier values cannot be recovered: Codex's `[features]` pins, VS Code's `chat.hookFilesLocations` values, Claude Code's `disableSideloadFlags`, and the `skills-dir` entry in Claude Code's `blockedMarketplaces`. Remove them by hand if you no longer want them.
+`hook-uninstall` does not delete files. It also leaves five settings that carry no marker, because their earlier values cannot be recovered: Codex's `[features]` pins, VS Code's `chat.hookFilesLocations` values, Claude Code's `disableSideloadFlags`, the `skills-dir` entry in Claude Code's `blockedMarketplaces`, and `cli_v2.enabled` in Kiro's managed settings. Remove them by hand if you no longer want them.
 
 ## MDM packaging
 

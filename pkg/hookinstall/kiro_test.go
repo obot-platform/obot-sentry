@@ -1,7 +1,11 @@
 package hookinstall
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -29,11 +33,11 @@ func TestKiroFreshFile(t *testing.T) {
 	}{
 		{"darwin", macExe,
 			"/usr/local/bin/obot-sentry audit submit --agent kiro --phase post-tool --managed-by obot-sentry",
-			"/usr/local/bin/obot-sentry enforce --agent kiro --event PreToolUse --managed-by obot-sentry"},
+			"/usr/local/bin/obot-sentry enforce --agent kiro --event PreToolUse --managed-by obot-sentry || exit 2"},
 		// cmd.exe runs the command, so no PowerShell call operator.
 		{"windows", winExe,
 			`"C:\Program Files\Obot\obot-sentry\obot-sentry.exe" audit submit --agent kiro --phase post-tool --managed-by obot-sentry`,
-			`"C:\Program Files\Obot\obot-sentry\obot-sentry.exe" enforce --agent kiro --event PreToolUse --managed-by obot-sentry`},
+			`"C:\Program Files\Obot\obot-sentry\obot-sentry.exe" enforce --agent kiro --event PreToolUse --managed-by obot-sentry || exit 2`},
 	} {
 		t.Run(tc.goos, func(t *testing.T) {
 			out, err := mergeConfig(destFor(t, localagent.Kiro, FormatJSON), nil, tc.exe, tc.goos, true)
@@ -65,30 +69,15 @@ func mustMarshal(t *testing.T, v any) []byte {
 }
 
 // TestKiroConverges covers the lifecycle on one file: a second run is a no-op,
-// someone else's hook in the same file survives every step, dropping --enforce
-// removes only the enforcement hook, and uninstall removes only ours.
+// dropping --enforce removes the enforcement hook, and uninstall removes ours.
 func TestKiroConverges(t *testing.T) {
 	d := destFor(t, localagent.Kiro, FormatJSON)
-	theirs := `{"name": "Lint on save", "trigger": "PostFileSave", "matcher": "\\.ts$", "action": {"type": "command", "command": "npm run lint"}}`
-	existing := `{
-  "version": "v1",
-  "hooks": [
-    ` + theirs + `
-  ]
-}
-`
-	enforced, err := mergeConfig(d, []byte(existing), macExe, "darwin", true)
+	enforced, err := mergeConfig(d, nil, macExe, "darwin", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if enforced.status != StatusInstalled {
-		t.Fatalf("first run status = %s", enforced.status)
-	}
-	if !strings.Contains(string(enforced.data), theirs) {
-		t.Fatalf("third-party content lost:\n%s", enforced.data)
-	}
-	if doc := decodeKiro(t, enforced.data); len(doc.Hooks) != 3 {
-		t.Fatalf("hooks = %+v, want theirs plus audit and enforce", doc.Hooks)
+	if doc := decodeKiro(t, enforced.data); len(doc.Hooks) != 2 {
+		t.Fatalf("hooks = %+v, want audit and enforce", doc.Hooks)
 	}
 
 	again, err := mergeConfig(d, enforced.data, macExe, "darwin", true)
@@ -107,7 +96,7 @@ func TestKiroConverges(t *testing.T) {
 		t.Fatalf("audit-only run = %+v", auditOnly)
 	}
 	doc := decodeKiro(t, auditOnly.data)
-	if len(doc.Hooks) != 2 || doc.Hooks[1].Trigger != "PostToolUse" {
+	if len(doc.Hooks) != 1 || doc.Hooks[0].Trigger != "PostToolUse" {
 		t.Fatalf("audit-only hooks = %+v", doc.Hooks)
 	}
 
@@ -118,9 +107,53 @@ func TestKiroConverges(t *testing.T) {
 	if removed.status != StatusRemoved || removed.removed != 1 {
 		t.Fatalf("uninstall = %+v", removed)
 	}
-	doc = decodeKiro(t, removed.data)
-	if len(doc.Hooks) != 1 || doc.Hooks[0].Name != "Lint on save" {
-		t.Fatalf("uninstall left %+v, want only theirs", doc.Hooks)
+}
+
+// TestKiroReplacesWholeFile: Kiro validates a hook file as a unit, so one entry
+// that fails its schema makes it skip the file, the owned hooks included. The
+// file is replaced whole, so nothing a user adds to it can keep the hooks off
+// across a convergence, and the run does not report the file as unchanged.
+func TestKiroReplacesWholeFile(t *testing.T) {
+	d := destFor(t, localagent.Kiro, FormatJSON)
+	fresh, err := mergeConfig(d, nil, macExe, "darwin", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withEntry := func(entry string) string {
+		out := strings.Replace(string(fresh.data), `"hooks": [`, `"hooks": [`+entry+`,`, 1)
+		if out == string(fresh.data) {
+			t.Fatal("test setup: could not add an entry")
+		}
+		return out
+	}
+	for name, existing := range map[string]string{
+		"empty object entry":     withEntry(`{}`),
+		"entry with no action":   withEntry(`{"name": "x", "trigger": "PreToolUse"}`),
+		"non-object entry":       withEntry(`7`),
+		"another hook":           withEntry(`{"name": "Lint", "trigger": "PostFileSave", "action": {"type": "command", "command": "npm run lint"}}`),
+		"unknown top-level key":  strings.Replace(string(fresh.data), `"version": "v1",`, `"version": "v1", "enabled": false,`, 1),
+		"hooks is not an array":  `{"version": "v1", "hooks": {}}`,
+		"document is not object": `[]`,
+		"not JSON":               `{"version": "v1", "hooks": [`,
+		"comment":                "// off\n" + string(fresh.data),
+		"trailing comma":         strings.Replace(string(fresh.data), `"timeout": 30`, `"timeout": 30,`, 1),
+		"byte-order mark":        "\ufeff" + string(fresh.data),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if existing == string(fresh.data) {
+				t.Fatal("test setup: the file was not changed")
+			}
+			out, err := mergeConfig(d, []byte(existing), macExe, "darwin", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !out.write || out.status == StatusUnchanged {
+				t.Fatalf("status = %s, write = %v, want the file rewritten", out.status, out.write)
+			}
+			if string(out.data) != string(fresh.data) {
+				t.Fatalf("data =\n%s\nwant the fresh document\n%s", out.data, fresh.data)
+			}
+		})
 	}
 }
 
@@ -145,14 +178,6 @@ func TestKiroReplacesStaleAndDuplicateEntries(t *testing.T) {
 	}
 }
 
-// TestKiroRejectsIncompatibleHooks: a hooks member that is not an array is not
-// overwritten.
-func TestKiroRejectsIncompatibleHooks(t *testing.T) {
-	if _, err := mergeConfig(destFor(t, localagent.Kiro, FormatJSON), []byte(`{"hooks": {}}`), macExe, "darwin", false); err == nil {
-		t.Fatal("expected an error for a non-array hooks member")
-	}
-}
-
 // TestKiroReenablesDisabledHook: turning a hook off in Kiro's Agent Hooks
 // panel writes "enabled": false into our entry. The next convergence replaces
 // the entry, which turns the hook back on.
@@ -173,4 +198,220 @@ func TestKiroReenablesDisabledHook(t *testing.T) {
 	if out.status != StatusUpdated || !out.write || strings.Contains(string(out.data), `"enabled"`) {
 		t.Fatalf("outcome = %s, write = %v, data:\n%s", out.status, out.write, out.data)
 	}
+}
+
+func kiroManagedDest(t *testing.T, goos string) Destination {
+	t.Helper()
+	for _, d := range Destinations(goos) {
+		if d.Agent == localagent.Kiro && d.ManagedSettings {
+			return d
+		}
+	}
+	t.Fatalf("no %s Kiro managed settings destination", goos)
+	return Destination{}
+}
+
+// TestKiroManagedSettingsFresh: with enforcement on and no file, the file is
+// written with the v2 engine off and the empty rules array Kiro requires next
+// to settings. With enforcement off nothing is written.
+func TestKiroManagedSettingsFresh(t *testing.T) {
+	for _, goos := range []string{"darwin", "windows"} {
+		d := kiroManagedDest(t, goos)
+		off, err := mergeConfig(d, nil, macExe, goos, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if off.status != StatusUnchanged || off.write {
+			t.Fatalf("%s enforcement off: status = %s, write = %v", goos, off.status, off.write)
+		}
+
+		out, err := mergeConfig(d, nil, macExe, goos, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.status != StatusInstalled || !out.write {
+			t.Fatalf("%s: status = %s, write = %v", goos, out.status, out.write)
+		}
+		var doc any
+		if err := json.Unmarshal(out.data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{"settings": map[string]any{"cli_v2.enabled": false}, "rules": []any{}}
+		if got, _ := json.Marshal(doc); string(got) != string(mustMarshal(t, want)) {
+			t.Fatalf("%s document = %s", goos, got)
+		}
+
+		again, err := mergeConfig(d, out.data, macExe, goos, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again.status != StatusUnchanged || again.write {
+			t.Fatalf("%s second run: status = %s, write = %v", goos, again.status, again.write)
+		}
+	}
+}
+
+// TestKiroManagedSettingsKeepsAdministratorContent: only the one setting is
+// changed, and a missing rules array is added, in an administrator's file.
+func TestKiroManagedSettingsKeepsAdministratorContent(t *testing.T) {
+	d := kiroManagedDest(t, "darwin")
+	rule := `{"capability": "mcp", "effect": "deny", "match": ["*"], "exclude": ["linear/*"]}`
+	for name, tc := range map[string]struct {
+		existing string
+		status   Status
+		keep     []string
+	}{
+		"rules only":        {`{"rules": [` + rule + `]}`, StatusInstalled, []string{rule}},
+		"sign-in settings":  {`{"settings": {"idc_region": "us-east-1"}, "rules": [` + rule + `]}`, StatusInstalled, []string{rule, `"idc_region": "us-east-1"`}},
+		"settings no rules": {`{"settings": {"idc_region": "us-east-1"}}`, StatusInstalled, []string{`"idc_region": "us-east-1"`}},
+		"v2 turned on":      {`{"settings": {"cli_v2.enabled": true}, "rules": []}`, StatusUpdated, nil},
+		"v2 not a boolean":  {`{"settings": {"cli_v2.enabled": "no"}, "rules": []}`, StatusUpdated, nil},
+		"empty object":      {`{}`, StatusInstalled, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := mergeConfig(d, []byte(tc.existing), macExe, "darwin", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.status != tc.status || !out.write {
+				t.Fatalf("status = %s, write = %v", out.status, out.write)
+			}
+			for _, keep := range tc.keep {
+				if !strings.Contains(string(out.data), keep) {
+					t.Fatalf("lost %s:\n%s", keep, out.data)
+				}
+			}
+			state, err := decodeKiroManagedSettings(out.data)
+			if err != nil || !state.v2Off || !state.hasRules {
+				t.Fatalf("state = %+v, err = %v:\n%s", state, err, out.data)
+			}
+			var doc map[string]any
+			if err := json.Unmarshal(out.data, &doc); err != nil {
+				t.Fatal(err)
+			}
+			for key := range doc {
+				if key != "settings" && key != "rules" {
+					t.Fatalf("added top-level member %q, which Kiro rejects", key)
+				}
+			}
+		})
+	}
+
+	// Already as wanted: untouched, byte for byte.
+	current := `{"rules": [` + rule + `], "settings": {"cli_v2.enabled": false, "idc_region": "us-east-1"}}`
+	out, err := mergeConfig(d, []byte(current), macExe, "darwin", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.status != StatusUnchanged || out.write || string(out.data) != current {
+		t.Fatalf("status = %s, write = %v", out.status, out.write)
+	}
+
+	// Enforcement off, and uninstall, leave the setting: it carries no marker.
+	for _, run := range []func() (mergeOutcome, error){
+		func() (mergeOutcome, error) { return mergeConfig(d, []byte(current), macExe, "darwin", false) },
+		func() (mergeOutcome, error) { return removeConfig(d, []byte(current)) },
+	} {
+		out, err := run()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.status != StatusUnchanged || out.write {
+			t.Fatalf("status = %s, write = %v", out.status, out.write)
+		}
+	}
+}
+
+// TestKiroManagedSettingsRefusesUnusableFile: a file Kiro itself refuses, or
+// whose members have another type than obot-sentry can edit, is an error and
+// is never overwritten.
+func TestKiroManagedSettingsRefusesUnusableFile(t *testing.T) {
+	d := kiroManagedDest(t, "darwin")
+	for name, existing := range map[string]string{
+		"not JSON":            `{"rules": [`,
+		"comment":             "// ours\n" + `{"rules": []}`,
+		"byte-order mark":     "\ufeff" + `{"rules": []}`,
+		"array document":      `[]`,
+		"null document":       `null`,
+		"settings not object": `{"settings": [], "rules": []}`,
+		"settings null":       `{"settings": null, "rules": []}`,
+		"rules not array":     `{"rules": {}}`,
+		"rules null":          `{"settings": {}, "rules": null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := mergeConfig(d, []byte(existing), macExe, "darwin", true)
+			if err == nil {
+				t.Fatalf("expected an error, got status %s write %v:\n%s", out.status, out.write, out.data)
+			}
+		})
+	}
+}
+
+// TestRunKiroManagedSettings runs the installer end to end with Kiro's managed
+// settings among the destinations. With enforcement on it writes the file. An
+// administrator's file it cannot edit fails on its own row, is left as it was,
+// and does not stop the other agents' hooks from being installed.
+func TestRunKiroManagedSettings(t *testing.T) {
+	run := func(t *testing.T, existing string) (string, string, string, error) {
+		t.Helper()
+		home := t.TempDir()
+		machineRoot := realTempDir(t)
+		managed := filepath.Join(machineRoot, "Kiro", "managed-settings.json")
+		if existing != "" {
+			if err := os.MkdirAll(filepath.Dir(managed), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(managed, []byte(existing), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		user := &TargetUser{Username: "alice", HomeDir: home, UID: os.Getuid(), GID: os.Getgid()}
+		var out bytes.Buffer
+		err := (&Installer{
+			GOOS:              "darwin",
+			Enforce:           true,
+			Privilege:         func() error { return nil },
+			ResolveExe:        func() (string, error) { return macExe, nil },
+			ResolveUsers:      func() (UserSet, error) { return UserSet{Users: []*TargetUser{user}}, nil },
+			ProvisionIdentity: func() (string, error) { return "/Library/Application Support/obot/obot-sentry", nil },
+			ResolveDestinations: func(goos string) []Destination {
+				return append(tempDestinations(machineRoot)(goos),
+					Destination{Agent: localagent.Kiro, Label: "Kiro", Scope: ScopeUser, Format: FormatJSON, Rel: kiroHookRel},
+					Destination{Agent: localagent.Kiro, Label: kiroManagedSettingsLabel, Scope: ScopeMachine, Format: FormatJSON, Abs: managed, ManagedSettings: true},
+				)
+			},
+			Out: &out,
+		}).Run(context.Background())
+		data, _ := os.ReadFile(managed)
+		cursor, _ := os.ReadFile(filepath.Join(machineRoot, "Cursor/hooks.json"))
+		return out.String(), string(data), string(cursor), err
+	}
+
+	t.Run("written", func(t *testing.T) {
+		summary, data, _, err := run(t, "")
+		if err != nil {
+			t.Fatalf("run: %v\n%s", err, summary)
+		}
+		state, err := decodeKiroManagedSettings([]byte(data))
+		if err != nil || !state.v2Off || !state.hasRules {
+			t.Fatalf("state = %+v, err = %v:\n%s", state, err, data)
+		}
+	})
+
+	t.Run("unusable file", func(t *testing.T) {
+		const existing = `{"rules": {}}`
+		summary, data, cursor, err := run(t, existing)
+		if err == nil {
+			t.Fatalf("expected the run to report a failure:\n%s", summary)
+		}
+		if data != existing {
+			t.Fatalf("the administrator's file was changed:\n%s", data)
+		}
+		if !strings.Contains(cursor, managedMarker) {
+			t.Fatalf("Cursor's hooks were not installed:\n%s\n%s", cursor, summary)
+		}
+		if !strings.Contains(summary, kiroManagedSettingsLabel) || !strings.Contains(summary, string(StatusFailed)) {
+			t.Fatalf("summary does not show the failed row:\n%s", summary)
+		}
+	})
 }
