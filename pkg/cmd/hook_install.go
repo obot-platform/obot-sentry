@@ -51,8 +51,10 @@ the Visual Studio Code and Kiro installations of every local user, whether or
 not they are signed in, and on macOS of a signed-in network account too.
 
 With enforcement enabled, also installs the pre-tool hooks that check each tool
-call against Obot's allowlist, for Claude Code, Codex, Cursor, and Kiro. A run
-without enforcement removes obot-sentry-managed enforcement hooks.
+call against Obot's allowlist, for Claude Code, Codex, Cursor, and Kiro, and
+turns off the Kiro CLI's v2 agent engine, which runs no hooks, in Kiro's managed
+settings file. A run without enforcement removes obot-sentry-managed
+enforcement hooks and leaves that setting as it is.
 
 Each run appends the hooks it changed and any failures to hook-install.log in
 /Library/Application Support/obot/obot-sentry-hook-install on macOS, or
