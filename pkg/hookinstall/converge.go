@@ -593,7 +593,7 @@ func decodeKiroManagedSettings(data []byte) (kiroManagedState, error) {
 	case bytes.HasPrefix(data, []byte(utf8BOM)):
 		return kiroManagedState{}, errors.New("the file starts with a UTF-8 byte-order mark, so obot-sentry will not edit it; save it as UTF-8 without a byte-order mark (Windows PowerShell's -Encoding UTF8 adds one)")
 	case bytes.HasPrefix(data, []byte{0xFF, 0xFE}), bytes.HasPrefix(data, []byte{0xFE, 0xFF}):
-		return kiroManagedState{}, errors.New("the file is UTF-16, so obot-sentry will not edit it; save it as UTF-8 without a byte-order mark (Windows PowerShell's Out-File and > write UTF-16)")
+		return kiroManagedState{}, errors.New("the file is UTF-16 or UTF-32, so obot-sentry will not edit it; save it as UTF-8 without a byte-order mark (Windows PowerShell's Out-File and > write UTF-16)")
 	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(data, &doc); err != nil || doc == nil {

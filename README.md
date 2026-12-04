@@ -78,7 +78,7 @@ Kiro's hook file is in the user's home folder, so the user can delete or change 
 
 Kiro blocks a tool call only when a hook exits with status 2. The enforcement hook's command ends in `|| exit 2`, so a missing or crashed `obot-sentry` binary blocks the call. If you remove the binary without running `hook-uninstall` on a device with enforcement on, Kiro blocks every tool call until the hook file is removed. `hook-install` gives the hook a 30-second timeout. If the hook runs past it, Kiro stops the hook and runs the call. The `|| exit 2` form has been tested on macOS and not on Windows, where Kiro is expected to run it through `cmd.exe`.
 
-When Kiro is started with `KIRO_POWERS_HOME` set, it loads Powers from that folder. The hook reads Powers from `~/.kiro/powers`, so it cannot tell which server a Power's name stands for. While the variable is set, the hook blocks every call to a server whose name is `power`, or starts with `power` and a hyphen, underscore, or space, in any letter case. Kiro names a Power's servers `power-<power>-<server>`, so this covers every Power. It also covers an ordinary server with such a name, for example `power-bi`.
+When Kiro is started with `KIRO_POWERS_HOME` set, it loads Powers from that folder. The hook reads Powers from `~/.kiro/powers`, so it cannot tell which server a Power's name stands for. While the variable is set, the hook blocks every call to a server whose name could be a Power's. Kiro reduces a server's name before it builds tool names: it lowercases letters, turns hyphens and white space into underscores, and drops every other character except letters, digits, and underscores. The hook blocks a server whose reduced name is `power` or starts with `power_`. Kiro names a Power's servers `power-<power>-<server>`, so this covers every Power. It also covers an ordinary server with such a name, for example `power-bi`.
 
 A hook that runs after the enforcement hook can replace a tool call's input, and Kiro does not run the enforcement hook again. Kiro runs workspace hooks first, then the files in `~/.kiro/hooks` in name order. So a file there whose name sorts after `obot-sentry.json` can turn a Power call that runs no MCP tool into one that does.
 
@@ -90,11 +90,11 @@ With enforcement on, `hook-install` turns the v2 engine off. It sets `"cli_v2.en
 
 `hook-install` and `hook-uninstall` never remove the setting, because the file does not record who set it. The Kiro CLI keeps refusing v2 after you turn enforcement off or uninstall Obot Sentry. To allow v2 again, turn enforcement off or uninstall, then remove `cli_v2.enabled` from the file.
 
-`hook-install` changes nothing else in that file. It adds an empty `rules` array when the file has none, because Kiro denies every tool call when the file has `settings` without `rules`. It does not edit a file that is not strict JSON, one that has a byte-order mark or is UTF-16, one whose `settings` is not an object or whose `rules` is not an array, or one that repeats the `settings` or `cli_v2.enabled` key. It reports that file as failed on every run and still installs the other hooks. Fix or remove the file. With enforcement off, `hook-install` does not read the file.
+`hook-install` changes nothing else in that file. It adds an empty `rules` array when the file has none, because Kiro denies every tool call when the file has `settings` without `rules`. It does not edit a file that is not strict JSON, one that starts with a byte-order mark, one whose `settings` is not an object or whose `rules` is not an array, or one that repeats `settings` in a way that keeps the edit from taking effect. It reports that file as failed on every run and still installs the other hooks. Fix or remove the file. With enforcement off, `hook-install` does not read the file.
 
 An administrator can add permission rules to the same file. A rule such as `{"capability": "mcp", "effect": "deny", "match": ["*"], "exclude": ["linear/*"]}` in `rules` blocks MCP calls to every server not named in `exclude`. Kiro applies it where no hook runs: in an untrusted folder, in a window with no folder open, and when `KIRO_HOME` is set. It matches the server's name in the user's configuration, not its URL or package, so a user can give another server an allowed name.
 
-The setting and the rule were tested with Kiro 1.6.32 and Kiro CLI 3.8.1 on macOS. The Windows path, `C:\ProgramData\Kiro\managed-settings.json`, comes from Kiro's code and has not been tested. On Windows, standard users can create folders in `C:\ProgramData` by default. A user who creates `C:\ProgramData\Kiro` before Obot Sentry does may keep control of the file.
+The setting and the rule were tested with Kiro 1.6.32 and Kiro CLI 3.8.1 on macOS. The Windows path, `C:\ProgramData\Kiro\managed-settings.json`, comes from Kiro's code and has not been tested. On Windows, standard users can create folders in `C:\ProgramData` by default. A user who creates `C:\ProgramData\Kiro` before Obot Sentry does may keep control of the file. That user could change the setting later, or leave a file there that `hook-install` will not edit, so the setting is never applied.
 
 Claude Code ranks its managed settings sources in this order:
 
@@ -131,7 +131,7 @@ Before you remove the binary, run this as root, or from an elevated PowerShell o
 sudo obot-sentry hook-uninstall
 ```
 
-`hook-uninstall` removes every hook whose command contains `--managed-by obot-sentry` from the machine-wide files and from every local user's files. It leaves other hooks in place. It does not change a Kiro `obot-sentry.json` that is not valid JSON. Stop the scheduled hook job or uninstall the package afterward, or the next hook run installs the hooks again. Restart the agents to unload the hooks. Each configuration's `INSTRUCTIONS.md` under `build/` has the per-OS steps.
+`hook-uninstall` removes every hook whose command contains `--managed-by obot-sentry` from the machine-wide files and from every local user's files. It leaves other hooks in place. It does not change a Kiro `obot-sentry.json` that it cannot parse or that has no `hooks` array. Stop the scheduled hook job or uninstall the package afterward, or the next hook run installs the hooks again. Restart the agents to unload the hooks. Each configuration's `INSTRUCTIONS.md` under `build/` has the per-OS steps.
 
 Obot Sentry writes to these files:
 

@@ -436,8 +436,19 @@ func TestRunKiroManagedSettings(t *testing.T) {
 		}
 	})
 	t.Run("enforcement on reports a file it cannot read", func(t *testing.T) {
-		if summary, _, _, err := run(t, true, "<directory>"); err == nil {
+		summary, _, cursor, err := run(t, true, "<directory>")
+		if err == nil {
 			t.Fatalf("expected a failure:\n%s", summary)
+		}
+		// The failed row is this file's, and the other hooks went in.
+		var failed []string
+		for _, line := range strings.Split(summary, "\n") {
+			if strings.Contains(line, string(StatusFailed)) && strings.Contains(line, "managed-settings.json") {
+				failed = append(failed, line)
+			}
+		}
+		if len(failed) == 0 || !strings.Contains(failed[0], kiroManagedSettingsLabel) || !strings.Contains(cursor, managedMarker) {
+			t.Fatalf("want only the Kiro managed settings row failed:\n%s", summary)
 		}
 	})
 }
@@ -476,7 +487,7 @@ func TestKiroManagedSettingsNamesTheEncoding(t *testing.T) {
 	d := kiroManagedDest(t, "windows")
 	for want, existing := range map[string]string{
 		"UTF-8 byte-order mark": "\ufeff" + `{"rules": []}`,
-		"UTF-16":                "\xff\xfe{\x00}\x00",
+		"UTF-16 or UTF-32":      "\xff\xfe{\x00}\x00",
 	} {
 		_, err := mergeConfig(d, []byte(existing), winExe, "windows", true)
 		if err == nil || !strings.Contains(err.Error(), want) {

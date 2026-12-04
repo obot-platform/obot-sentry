@@ -69,10 +69,12 @@ func winJoin(base string, parts ...string) string {
 const kiroHookRel = ".kiro/hooks/obot-sentry.json"
 
 // Kiro's managed settings file is read by the Kiro IDE and CLI from a fixed
-// machine path that only an administrator can write. Neither consults
-// KIRO_HOME for it, and on Windows the path is fixed on drive C: rather than
-// following %ProgramData% (Kiro 1.6.32). obot-sentry writes one setting there,
-// see mergeKiroManagedSettings.
+// machine path, whatever KIRO_HOME holds (checked with Kiro CLI 3.8.1 on
+// macOS). obot-sentry writes one setting there, see mergeKiroManagedSettings.
+//
+// The Windows path is the one in the Kiro 1.6.32 IDE's code, fixed on drive C:
+// rather than following %ProgramData%. It has not been tried on Windows, and
+// neither has whether the Kiro CLI there reads the setting from this file.
 const (
 	kiroManagedSettingsDarwin  = "/Library/Application Support/Kiro/managed-settings.json"
 	kiroManagedSettingsWindows = `C:\ProgramData\Kiro\managed-settings.json`
@@ -103,9 +105,8 @@ const (
 // Destinations returns the full, ordered set of managed destinations for goos:
 // the five agent hook files, the VS Code user-settings file, the retired
 // Claude Code user-settings file, and Kiro's managed settings file. Only the
-// darwin and windows layouts are
-// defined; other platforms return nil and are rejected earlier by the platform
-// check.
+// darwin and windows layouts are defined; other platforms return nil and are
+// rejected earlier by the platform check.
 func Destinations(goos string) []Destination {
 	switch goos {
 	case "darwin":

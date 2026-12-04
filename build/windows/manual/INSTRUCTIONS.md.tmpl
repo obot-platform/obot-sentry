@@ -190,7 +190,8 @@ hook cannot tell which MCP server a call targets, the call is blocked.
   the Kiro CLI then refuses to start a v2 session. Runs that use v2 by default,
   such as `--no-interactive` or piped sessions, fail until the user adds `--v3`.
   The setting stays when enforcement is turned off or Obot Sentry is
-  uninstalled. To allow v2 again, remove `cli_v2.enabled` from
+  uninstalled. To allow v2 again, turn enforcement off or uninstall first,
+  then remove `cli_v2.enabled` from
   `C:\ProgramData\Kiro\managed-settings.json`.
 - An MCP server can be allowlisted by URL, by its `npx`/`uvx` package, or — for a
   claude.ai connector — by display name. A stdio server started from a local
