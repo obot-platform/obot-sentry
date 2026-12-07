@@ -508,10 +508,13 @@ const (
 // The file is an administrator's as much as obot-sentry's, and Kiro is strict
 // about it: its documentation says a file with a member it does not know is
 // rejected, and it denies every tool call when the file has "settings" without
-// a "rules" array. So only the one setting is written, an absent rules array
-// is added empty (no rules), and everything else in the file is kept as it is,
-// whether or not Kiro accepts it: obot-sentry does not judge the rest of an
-// administrator's file. A file that is not strict JSON, that repeats a key so
+// a "rules" array. So only the one setting is written, and everything else in
+// the file is kept as it is, whether or not Kiro accepts it: obot-sentry does
+// not judge the rest of an administrator's file. An empty rules array (no
+// rules) is added only when this run creates "settings", so that adding the
+// setting does not itself start the deny-all. A file that already has
+// "settings" without "rules" keeps denying every call: adding the array there
+// would lift a restriction the administrator's file imposes. A file that is not strict JSON, that repeats a key so
 // that the edit would not take, or whose settings or rules have another type,
 // is not edited: replacing an administrator's rules is not obot-sentry's call.
 // That is reported as an error. A file holding only white space is written
@@ -539,7 +542,9 @@ func mergeKiroManagedSettings(existing []byte, enforcing bool) (mergeOutcome, er
 	if err != nil {
 		return mergeOutcome{}, err
 	}
-	if before.v2Off && before.hasRules {
+	// Rules are owed only when this run is the one that adds "settings".
+	needRules := !before.hasSettings && !before.hasRules
+	if before.v2Off && !needRules {
 		return mergeOutcome{data: existing, status: StatusUnchanged}, nil
 	}
 
@@ -556,8 +561,10 @@ func mergeKiroManagedSettings(existing []byte, enforcing bool) (mergeOutcome, er
 		return mergeOutcome{}, err
 	}
 	objectSetAll(settings, kiroCLIV2Key, hujson.Value{Value: hujson.Bool(false)})
-	if _, err := getOrCreateArrayMember(obj, kiroRulesKey); err != nil {
-		return mergeOutcome{}, err
+	if needRules {
+		if _, err := getOrCreateArrayMember(obj, kiroRulesKey); err != nil {
+			return mergeOutcome{}, err
+		}
 	}
 	data := cfg.pack()
 
@@ -568,7 +575,7 @@ func mergeKiroManagedSettings(existing []byte, enforcing bool) (mergeOutcome, er
 	if err != nil {
 		return mergeOutcome{}, err
 	}
-	if !after.v2Off || !after.hasRules {
+	if !after.v2Off || after.hasRules != (before.hasRules || needRules) {
 		return mergeOutcome{}, fmt.Errorf("could not set %q to false; the file may repeat a key", kiroCLIV2Key)
 	}
 	status := StatusInstalled
@@ -581,9 +588,10 @@ func mergeKiroManagedSettings(existing []byte, enforcing bool) (mergeOutcome, er
 // kiroManagedState is what a strict JSON parser reads from Kiro's managed
 // settings file, as far as obot-sentry's one setting goes.
 type kiroManagedState struct {
-	v2Set    bool // settings has the cli_v2.enabled key
-	v2Off    bool // and it is false
-	hasRules bool // rules is present, as an array
+	hasSettings bool // settings is present, as an object
+	v2Set       bool // settings has the cli_v2.enabled key
+	v2Off       bool // and it is false
+	hasRules    bool // rules is present, as an array
 }
 
 // decodeKiroManagedSettings reads the file as strict JSON, the way Kiro does,
@@ -605,6 +613,7 @@ func decodeKiroManagedSettings(data []byte) (kiroManagedState, error) {
 		if err := json.Unmarshal(raw, &settings); err != nil || settings == nil {
 			return kiroManagedState{}, fmt.Errorf("its %q is not an object, so obot-sentry will not edit it", kiroSettingsKey)
 		}
+		state.hasSettings = true
 		if v, ok := settings[kiroCLIV2Key]; ok {
 			state.v2Set = true
 			state.v2Off = string(bytes.TrimSpace(v)) == "false"

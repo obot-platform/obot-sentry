@@ -252,7 +252,8 @@ func TestKiroManagedSettingsFresh(t *testing.T) {
 }
 
 // TestKiroManagedSettingsKeepsAdministratorContent: only the one setting is
-// changed, and a missing rules array is added, in an administrator's file.
+// changed in an administrator's file. A missing rules array is added only when
+// the file had no settings either.
 func TestKiroManagedSettingsKeepsAdministratorContent(t *testing.T) {
 	d := kiroManagedDest(t, "darwin")
 	rule := `{"capability": "mcp", "effect": "deny", "match": ["*"], "exclude": ["linear/*"]}`
@@ -260,13 +261,17 @@ func TestKiroManagedSettingsKeepsAdministratorContent(t *testing.T) {
 		existing string
 		status   Status
 		keep     []string
+		noRules  bool // the file stays without a rules array
 	}{
-		"rules only":        {`{"rules": [` + rule + `]}`, StatusInstalled, []string{rule}},
-		"sign-in settings":  {`{"settings": {"idc_region": "us-east-1"}, "rules": [` + rule + `]}`, StatusInstalled, []string{rule, `"idc_region": "us-east-1"`}},
-		"settings no rules": {`{"settings": {"idc_region": "us-east-1"}}`, StatusInstalled, []string{`"idc_region": "us-east-1"`}},
-		"v2 turned on":      {`{"settings": {"cli_v2.enabled": true}, "rules": []}`, StatusUpdated, nil},
-		"v2 not a boolean":  {`{"settings": {"cli_v2.enabled": "no"}, "rules": []}`, StatusUpdated, nil},
-		"empty object":      {`{}`, StatusInstalled, nil},
+		"rules only":       {`{"rules": [` + rule + `]}`, StatusInstalled, []string{rule}, false},
+		"sign-in settings": {`{"settings": {"idc_region": "us-east-1"}, "rules": [` + rule + `]}`, StatusInstalled, []string{rule, `"idc_region": "us-east-1"`}, false},
+		// Kiro denies every call for this file. Adding rules would lift that.
+		"settings no rules": {`{"settings": {"idc_region": "us-east-1"}}`, StatusInstalled, []string{`"idc_region": "us-east-1"`}, true},
+		"empty settings":    {`{"settings": {}}`, StatusInstalled, nil, true},
+		"v2 on, no rules":   {`{"settings": {"cli_v2.enabled": true}}`, StatusUpdated, nil, true},
+		"v2 turned on":      {`{"settings": {"cli_v2.enabled": true}, "rules": []}`, StatusUpdated, nil, false},
+		"v2 not a boolean":  {`{"settings": {"cli_v2.enabled": "no"}, "rules": []}`, StatusUpdated, nil, false},
+		"empty object":      {`{}`, StatusInstalled, nil, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := mergeConfig(d, []byte(tc.existing), macExe, "darwin", true)
@@ -282,7 +287,7 @@ func TestKiroManagedSettingsKeepsAdministratorContent(t *testing.T) {
 				}
 			}
 			state, err := decodeKiroManagedSettings(out.data)
-			if err != nil || !state.v2Off || !state.hasRules {
+			if err != nil || !state.v2Off || state.hasRules == tc.noRules {
 				t.Fatalf("state = %+v, err = %v:\n%s", state, err, out.data)
 			}
 			var doc map[string]any
@@ -304,6 +309,17 @@ func TestKiroManagedSettingsKeepsAdministratorContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if out.status != StatusUnchanged || out.write || string(out.data) != current {
+		t.Fatalf("status = %s, write = %v", out.status, out.write)
+	}
+
+	// Settings without rules, v2 already off: nothing is owed, so no rules are
+	// added on a later run either.
+	denyAll := `{"settings": {"cli_v2.enabled": false}}`
+	out, err = mergeConfig(d, []byte(denyAll), macExe, "darwin", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.status != StatusUnchanged || out.write || string(out.data) != denyAll {
 		t.Fatalf("status = %s, write = %v", out.status, out.write)
 	}
 
