@@ -106,7 +106,9 @@ func TestNormalizeGolden(t *testing.T) {
 			},
 		},
 		{
-			name:    "cursor mcp call by display name",
+			// Captured from cursor-agent 2026.12.04: command is the entry's command and
+			// arguments joined by spaces, and it names the package the entry does.
+			name:    "cursor mcp call to a stdio npx server",
 			agent:   localagent.Cursor,
 			event:   EventCursorBeforeMCPExecution,
 			payload: "cursor-beforemcpexecution.json",
@@ -116,41 +118,59 @@ func TestNormalizeGolden(t *testing.T) {
 				Kind:       "mcp",
 				ServerName: "probe-npx-stdio",
 				Server: types.EnforcementDecisionServer{
-					Package: &types.AllowlistServerPackage{Source: "npm", Name: "@modelcontextprotocol/server-everything"},
+					Package: &types.AllowlistServerPackage{Source: "npm", Name: "@modelcontextprotocol/server-everything", Version: "2025.9.25"},
 					Command: "npx",
 				},
 			},
 		},
 		{
-			name:    "cursor mcp call with a user-prefixed display name",
+			name:    "cursor mcp call to a stdio uvx server",
 			agent:   localagent.Cursor,
 			event:   EventCursorBeforeMCPExecution,
-			payload: "cursor-beforemcpexecution-user-prefix.json",
+			payload: "cursor-beforemcpexecution-uvx.json",
 			want: types.EnforcementDecisionRequest{
 				Agent:      "cursor",
 				Tool:       "get_current_time",
 				Kind:       "mcp",
 				ServerName: "probe-uvx-stdio",
 				Server: types.EnforcementDecisionServer{
-					Package: &types.AllowlistServerPackage{Source: "pypi", Name: "mcp-server-time"},
+					Package: &types.AllowlistServerPackage{Source: "pypi", Name: "mcp-server-time", Version: "2026.8.18"},
 					Command: "uvx",
 				},
 			},
 		},
 		{
-			// A Streamable HTTP server. Cursor sends no url even for this — the payload
-			// carries a display name and nothing else — so the URL comes out of
-			// mcp.json through the ordinary lookup.
+			// A Streamable HTTP server. The payload's url and mcp_server_url carry the
+			// entry's whole URL, query string included; only scheme, host and path are
+			// compared and reported.
 			name:    "cursor mcp call to an http server",
 			agent:   localagent.Cursor,
 			event:   EventCursorBeforeMCPExecution,
 			payload: "cursor-beforemcpexecution-http.json",
 			want: types.EnforcementDecisionRequest{
 				Agent:      "cursor",
-				Tool:       "echo",
+				Tool:       "whoami",
 				Kind:       "mcp",
 				ServerName: "probe-http",
 				Server:     types.EnforcementDecisionServer{URL: "http://127.0.0.1:3001/mcp"},
+			},
+		},
+		{
+			// Captured from Cursor 3.12.30, which sent the server's name as command and
+			// no url. There is nothing to check the entry against, so it is not
+			// identified.
+			name:    "cursor mcp call from a Cursor that does not report the launch",
+			agent:   localagent.Cursor,
+			event:   EventCursorBeforeMCPExecution,
+			payload: "cursor-beforemcpexecution-3.12.json",
+			want: types.EnforcementDecisionRequest{
+				Agent:            "cursor",
+				Tool:             "echo",
+				Kind:             "mcp",
+				ServerName:       "probe-npx-stdio",
+				Server:           types.EnforcementDecisionServer{Command: "npx"},
+				Unresolved:       true,
+				UnresolvedReason: `Cursor did not report what MCP server "probe-npx-stdio" launches, so its configuration entry cannot be checked; update Cursor`,
 			},
 		},
 		{
@@ -209,9 +229,9 @@ args = ["mcp-server-time"]
 url = "http://127.0.0.1:3001/mcp"
 `)
 	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{
-		"probe-npx-stdio": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything"]},
-		"probe-uvx-stdio": {"command": "uvx", "args": ["mcp-server-time"]},
-		"probe-http":      {"url": "http://127.0.0.1:3001/mcp"}
+		"probe-npx-stdio": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-everything@2025.9.25"]},
+		"probe-uvx-stdio": {"command": "uvx", "args": ["mcp-server-time==2026.8.18"]},
+		"probe-http":      {"url": "http://127.0.0.1:3001/mcp?token=secret"}
 	}}`)
 	return f.Env
 }

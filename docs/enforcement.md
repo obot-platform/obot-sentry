@@ -11,8 +11,39 @@ A stdio server started from a local executable path, such as `/opt/homebrew/bin/
 Each agent names servers differently:
 
 - Codex replaces punctuation in server names with underscores, so a config key of `probe-npx-stdio` arrives as `probe_npx_stdio`. The hook matches the name back to the config key and reports the key. Copy server names from the decision log, not from the tool name.
-- Cursor display names can carry a scope prefix, such as `user-probe-uvx-stdio`. A name declared in more than one Cursor scope is unidentified, because the payload does not say which one ran. Rename one of them.
+- Cursor display names can carry a scope prefix, such as `user-probe-uvx-stdio`. The [Cursor](#cursor) section describes how the hook checks an `mcp.json` entry against what Cursor reports.
 - Kiro lowercases tool names, as in `mcp_<server>_<tool>`. The hook matches the server back to its config key, but the tool name stays lowercase, such as `createissue`, so copy tool names from the decision log. A tool name that two configured servers could have produced is unidentified. For example, `mcp_github_enterprise_x` is unidentified when both `github` and `github_enterprise` are configured.
+
+## Cursor
+
+Cursor's `beforeMCPExecution` payload names the server and reports what Cursor launched for it. For a stdio server, `command` is the entry's command and arguments joined by spaces. For a remote server, `url` is the entry's URL. Both are reported after Cursor expands `${env:...}` references.
+
+The hook reads the server's entry from `.cursor/mcp.json` in each workspace root and from `~/.cursor/mcp.json`, then checks the entry against the payload. The entry identifies the server only when the two agree:
+
+- For a remote server, the entry's URL and the reported URL must have the same scheme, host, and path. A `${env:...}` reference in the query string is fine. One in the host or path makes the server unidentified.
+- For an `npx` or `uvx` server, the reported command must name the same package and version as the entry, and it must pass the same flag checks. Arguments after the package can differ.
+
+They disagree when `mcp.json` changed after Cursor started the server, because Cursor keeps running what it started. The decision log then says the entry may have changed since Cursor loaded it. Restart the server in Cursor to fix it.
+
+An entry with both a `command` and a `url` is identified by the one Cursor reports that it used.
+
+The payload does not report the server's environment, so the hook still reads `env` from the entry. A package entry with an `envFile` is unidentified, because the hook does not vouch for the file's contents. Move the variables into `env`.
+
+The hook reads `mcp.json` keys in their exact case, as Cursor does. A key such as `Command` or `URL` is ignored.
+
+A name declared differently in more than one scope is unidentified. Cursor reports what it launched by server name, so when two servers share a name the report can describe the other one. Rename one of them.
+
+A server that a Cursor plugin registers arrives with a name that starts with `plugin-`. The hook does not read plugin configuration, so these servers are unidentified, and so is an `mcp.json` key with such a name.
+
+A server that a Cursor IDE extension registers arrives with a name that starts with `extension-`. The extension chooses what it launches and with what environment, and the hook can't read that, so these servers are unidentified. So is an `mcp.json` key whose name starts with `extension-`. Rename such a key.
+
+To reproduce a hook call with `enforce resolve`, pass the payload's `command` or `url` as `--command` or `--url`. Without either, it shows only what the entry says.
+
+Cursor 3.13 and earlier do not report what they launched. The hook can't check their entries, so every MCP call from them is unidentified. Update Cursor. Cursor 3.33 and cursor-agent 2026.12 are known to work.
+
+### Known limitation: an `env` removed after the server starts
+
+The hook reads `env` when a tool is called, not when the server starts. If an entry's `env` is removed after Cursor starts the server, the hook sees the entry without it. In testing, the Cursor IDE restarted a server when its entry changed, and the `cursor-agent` CLI kept the running server for the rest of the session.
 
 ## `npx` and `uvx` packages
 

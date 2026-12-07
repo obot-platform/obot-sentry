@@ -17,6 +17,10 @@ type mcpEntry struct {
 	Command     string            `json:"command" toml:"command"`
 	Args        []string          `json:"args" toml:"args"`
 	Environment map[string]string `json:"env" toml:"env"`
+	// envUnverifiable says why Environment is not the whole of what the entry
+	// adds to the server's environment, when it is not. Only Cursor's decoder
+	// sets it (see cursorServerEntry).
+	envUnverifiable string
 }
 
 // TraceStep records one source the resolver consulted. The trace is what makes
@@ -97,6 +101,19 @@ type ResolveRequest struct {
 	// WorkspaceRoots are Cursor's open workspace roots. They are the only project
 	// context a Cursor payload carries: it sends no usable cwd.
 	WorkspaceRoots []string
+	// CursorLaunch is what a Cursor payload said the server launches. The hook
+	// always sets it; nil is the payload-free diagnostic, which has nothing to
+	// check the configuration against.
+	CursorLaunch *CursorLaunch
+}
+
+// CursorLaunch is what Cursor's beforeMCPExecution payload reports it launched
+// for the server: Command for a stdio server, URL (repeated as ServerURL) for a
+// remote one.
+type CursorLaunch struct {
+	Command   string
+	URL       string
+	ServerURL string
 }
 
 // Resolve maps a server name to a concrete server identity by reading the
@@ -193,26 +210,34 @@ func resolved(env Env, matchedKey string, entry mcpEntry) Resolution {
 	// Only ever the executable, never the arguments: MCP args routinely carry API
 	// keys and inline environment assignments, and truncating on the device means
 	// a secret never crosses the wire in the first place.
-	executable := executableOf(command)
+	return resolvedStdio(env, matchedKey, entry, executableOf(command))
+}
 
-	pkg, err := resolvePackage(command, entry.Args, env.GOOS)
-	if err != nil {
-		res := unresolved(matchedKey, err.Error())
+// resolvedStdio resolves a stdio entry to the package its runner launches,
+// refusing one whose environment can change which code that is. executable is
+// what the decision-log row says ran.
+func resolvedStdio(env Env, matchedKey string, entry mcpEntry, executable string) Resolution {
+	fail := func(reason string) Resolution {
+		res := unresolved(matchedKey, reason)
 		res.Identity.Command = executable
 		return res
+	}
+	command := strings.TrimSpace(entry.Command)
+	pkg, err := resolvePackage(command, entry.Args, env.GOOS)
+	if err != nil {
+		return fail(err.Error())
 	}
 	run, _ := parseRunner(command, env.GOOS) // resolvePackage already accepted it.
 	if name, ok := unsafeConfiguredPackageEnv(run, entry.Environment); ok {
-		res := unresolved(matchedKey, fmt.Sprintf(
+		return fail(fmt.Sprintf(
 			"stdio package runner environment variable %q can change which code executes", name))
-		res.Identity.Command = executable
-		return res
+	}
+	if entry.envUnverifiable != "" {
+		return fail(entry.envUnverifiable)
 	}
 	if name, ok := unsafeInheritedPackageEnv(run, env.environ()); ok {
-		res := unresolved(matchedKey, fmt.Sprintf(
+		return fail(fmt.Sprintf(
 			"inherited environment variable %q can change which code the stdio package runner executes", name))
-		res.Identity.Command = executable
-		return res
 	}
 	return Resolution{
 		ServerName: matchedKey,

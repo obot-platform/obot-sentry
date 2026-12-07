@@ -1,16 +1,18 @@
 {
-  "conversation_id": "2c9ac701-febc-4602-9627-92f5392d14c3",
-  "generation_id": "16071e83-6d8a-449f-9223-5841fb48bdb2",
-  "model": "composer-2.5",
-  "tool_name": "echo",
-  "tool_input": "{\"message\":\"hello-http\"}",
+  "conversation_id": "6f0c7d1e-2b5a-4a0e-9d3c-1f4b8e7a9c20",
+  "generation_id": "0b9e4c1a-7d2f-4e6b-8a35-c1d2e3f4a5b6",
+  "model": "default",
+  "tool_name": "whoami",
+  "tool_input": "{}",
+  "tool_use_id": "84ecd49d-1069-4042-921a-4eb0f95e68ee",
   "mcp_server_name": "probe-http",
-  "command": "probe-http",
-  "session_id": "2c9ac701-febc-4602-9627-92f5392d14c3",
+  "mcp_server_url": "http://127.0.0.1:3001/mcp?token=secret",
+  "url": "http://127.0.0.1:3001/mcp?token=secret",
+  "session_id": "6f0c7d1e-2b5a-4a0e-9d3c-1f4b8e7a9c20",
   "hook_event_name": "beforeMCPExecution",
-  "cursor_version": "3.12.30",
+  "cursor_version": "2026.12.04-3564be9",
   "workspace_roots": [
     "/Users/dev/probe-workspace"
   ],
-  "transcript_path": "/Users/dev/.cursor/projects/Users-dev-probe-workspace/agent-transcripts/2c9ac701-febc-4602-9627-92f5392d14c3/2c9ac701-febc-4602-9627-92f5392d14c3.jsonl"
+  "transcript_path": "/Users/dev/.cursor/projects/Users-dev-probe-workspace/agent-transcripts/6f0c7d1e-2b5a-4a0e-9d3c-1f4b8e7a9c20/6f0c7d1e-2b5a-4a0e-9d3c-1f4b8e7a9c20.jsonl"
 }

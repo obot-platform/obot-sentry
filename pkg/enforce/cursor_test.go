@@ -8,8 +8,10 @@ import (
 	"github.com/obot-platform/obot-sentry/pkg/localagent"
 )
 
-// cursorReq builds a beforeMCPExecution resolution request. There is no cwd: Cursor
-// sends none that is usable, and workspace_roots is the project context.
+// cursorReq builds the payload-free resolution request `enforce resolve` makes,
+// which reads the entry without a launch to check it against; cursorCall builds
+// the hook's. There is no cwd: Cursor sends none that is usable, and
+// workspace_roots is the project context.
 func cursorReq(displayName string, workspaceRoots ...string) ResolveRequest {
 	return ResolveRequest{
 		Agent:          localagent.Cursor,
@@ -124,10 +126,10 @@ func TestCursorWorkspaceBeatsUser(t *testing.T) {
 }
 
 // TestCursorCollidingNameIsUnresolved covers the finding that makes first-match
-// resolution unsafe. Two servers sharing a name across scopes run as distinct
-// servers with distinct internal identifiers, and Cursor sends byte-identical
-// payloads for calls to each — the same mcp_server_name and nothing else that
-// distinguishes them. Resolving to whichever entry the search order reaches first
+// resolution unsafe. Two servers sharing a name across scopes send the same
+// mcp_server_name, and nothing in the payload reliably distinguishes them (see
+// TestCursorLaunchDoesNotSettleACollidingName). Resolving to whichever entry the
+// search order reaches first
 // would report an identity that did not execute, and since ~/.cursor/mcp.json is
 // user-writable that is a self-service bypass: shadow an allowlisted project
 // server's name in user scope, call the user-scope one, and the allowlisted

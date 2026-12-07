@@ -389,7 +389,7 @@ func TestHomeOverrideOnEveryHookPath(t *testing.T) {
 		{"claude-code", localagent.ClaudeCode, EventPreToolUse, claudePreTool("mcp__linear__search", "linear", claudeSourceUser)},
 		{"codex", localagent.Codex, EventPreToolUse, preTool("mcp__linear__search")},
 		{"cursor", localagent.Cursor, EventCursorBeforeMCPExecution, mustJSON(map[string]any{
-			"hook_event_name": "beforeMCPExecution", "tool_name": "search", "mcp_server_name": "linear", "workspace_roots": []string{ws},
+			"hook_event_name": "beforeMCPExecution", "tool_name": "search", "mcp_server_name": "linear", "url": home, "workspace_roots": []string{ws},
 		})},
 		{"kiro", localagent.Kiro, EventPreToolUse, kiroPayload("mcp_linear_search", ws, nil)},
 		{"kiro tool_call", localagent.Kiro, EventPreToolUse, kiroPayload(kiroToolCall, ws, map[string]any{"tool_id": "linear::search"})},

@@ -41,15 +41,19 @@ type cursorPreToolPayload struct {
 // cursorMCPPayload is Cursor's beforeMCPExecution envelope, the only pre-tool
 // payload that names the target server.
 //
-// Cursor sends neither url — not even for a Streamable HTTP server — nor a usable
-// cwd, so neither is modeled: an HTTP server resolves through the display-name
-// lookup to the {url: …} entry in mcp.json, and WorkspaceRoots is the project
-// context.
-//
-// Cursor's docs claim that this hook sends the server URL or command, but it does not.
+// It also says what Cursor launched for that server: command for a stdio server,
+// the configured command and arguments joined by single spaces, and url (repeated
+// as mcp_server_url) for a remote one, both after Cursor's own ${env:…}
+// interpolation. Cursor 3.33 and cursor-agent 2026.12 send them; Cursor 3.13 and
+// earlier sent the server's name as command and no url. The resolver checks them
+// against the configuration entry (see resolveCursor). There is no usable cwd, so
+// WorkspaceRoots is the project context.
 type cursorMCPPayload struct {
 	ToolName       string   `json:"tool_name"`
 	MCPServerName  string   `json:"mcp_server_name"`
+	Command        string   `json:"command,omitempty"`
+	URL            string   `json:"url,omitempty"`
+	MCPServerURL   string   `json:"mcp_server_url,omitempty"`
 	WorkspaceRoots []string `json:"workspace_roots,omitempty"`
 	ConversationID string   `json:"conversation_id,omitempty"`
 	GenerationID   string   `json:"generation_id,omitempty"`
@@ -238,6 +242,10 @@ const (
 	maxWorkingDirBytes    = 4096
 	maxWorkspaceRoots     = 64
 	maxWorkspaceRootBytes = 4096
+	// maxLaunchBytes bounds each of command, url and mcp_server_url in a Cursor
+	// payload. A command is every argument joined, so it is allowed more room
+	// than a name.
+	maxLaunchBytes = 64 << 10
 )
 
 func boundedField(name, value string, maximum int) error {
@@ -380,6 +388,11 @@ func normalizeCursorMCP(ctx context.Context, env Env, raw []byte) (Call, error) 
 			return Call{}, err
 		}
 	}
+	for name, value := range map[string]string{"command": hook.Command, "url": hook.URL, "mcp_server_url": hook.MCPServerURL} {
+		if err := boundedField(name, value, maxLaunchBytes); err != nil {
+			return Call{}, err
+		}
+	}
 
 	// An absent mcp_server_name leaves the server unnamed, which resolve() reports
 	// as unresolved rather than deciding on: Obot gets the call and decides.
@@ -388,6 +401,10 @@ func normalizeCursorMCP(ctx context.Context, env Env, raw []byte) (Call, error) 
 		Agent:          localagent.Cursor,
 		ServerName:     class.ServerName,
 		WorkspaceRoots: hook.WorkspaceRoots,
+		// Always set on the hook path, even when the payload carried neither field:
+		// a payload that does not say what was launched is not a reason to skip the
+		// check, it is a failed one.
+		CursorLaunch: &CursorLaunch{Command: hook.Command, URL: hook.URL, ServerURL: hook.MCPServerURL},
 	}), nil
 }
 

@@ -228,6 +228,11 @@ type EnforceResolve struct {
 	// ProjectDir reproduces the CLAUDE_PROJECT_DIR Claude Code gives its hooks:
 	// the directory a session was started or resumed in.
 	ProjectDir string `usage:"Claude Code project directory, as CLAUDE_PROJECT_DIR gives the hook: where the session was started or resumed (default: the working directory)" name:"project-dir"`
+	// Command and URL reproduce what a Cursor payload says the server launches.
+	// The hook checks the configuration entry against them; without either, the
+	// diagnostic shows only what the entry says.
+	Command string `usage:"Cursor command from the hook payload: what Cursor launched for a stdio server" name:"command"`
+	URL     string `usage:"Cursor url from the hook payload: what Cursor connected to for a remote server" name:"url"`
 }
 
 func (r *EnforceResolve) Customize(cmd *cobra.Command) {
@@ -273,6 +278,9 @@ func (r *EnforceResolve) Run(cmd *cobra.Command, _ []string) error {
 		// directory being diagnosed stands in for the workspace root a live call
 		// would carry.
 		req.WorkspaceRoots = []string{cwd}
+		if r.Command != "" || r.URL != "" {
+			req.CursorLaunch = &enforce.CursorLaunch{Command: r.Command, URL: r.URL}
+		}
 	}
 
 	res := enforce.Resolve(env, req)
