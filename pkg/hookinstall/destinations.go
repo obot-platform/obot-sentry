@@ -73,8 +73,8 @@ const kiroHookRel = ".kiro/hooks/obot-sentry.json"
 // macOS). obot-sentry writes one setting there, see mergeKiroManagedSettings.
 //
 // The Windows path is the one in the Kiro 1.6.32 IDE's code, fixed on drive C:
-// rather than following %ProgramData%. It has not been tried on Windows, and
-// neither has whether the Kiro CLI there reads the setting from this file.
+// rather than following %ProgramData%. The Kiro CLI 3.8.2 on Windows 11 reads
+// the setting from this file.
 const (
 	kiroManagedSettingsDarwin  = "/Library/Application Support/Kiro/managed-settings.json"
 	kiroManagedSettingsWindows = `C:\ProgramData\Kiro\managed-settings.json`
