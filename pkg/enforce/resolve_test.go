@@ -2,7 +2,7 @@ package enforce
 
 import (
 	"context"
-	"strconv"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -376,6 +376,9 @@ func TestConfiguredPackageEnvironmentNames(t *testing.T) {
 		{"uvx", "CONDA_PREFIX", true},
 		{"uvx", "CONDA_DEFAULT_ENV", true},
 		{"uvx", "_CONDA_ROOT", true},
+		// The interpreter loads the virtual environment beside the path it names.
+		{"uvx", "__PYVENV_LAUNCHER__", true},
+		{"npx", "__PYVENV_LAUNCHER__", false},
 		{"npx", "CONDA_PREFIX", false},
 		// OpenSSL loads the library its configuration file names.
 		{"npx", "OPENSSL_CONF", true},
@@ -416,21 +419,28 @@ func TestConfiguredPackageEnvironmentNames(t *testing.T) {
 		command string
 		env     map[string]string
 		refused string
+		proxy   string
 	}{
-		{"npx", map[string]string{"NODE_EXTRA_CA_CERTS": "/x.pem", "HTTPS_PROXY": "http://p"}, "NODE_EXTRA_CA_CERTS"},
-		{"npx", map[string]string{"SSL_CERT_FILE": "/x.pem", "all_proxy": "http://p"}, "SSL_CERT_FILE"},
-		{"uvx", map[string]string{"SSL_CERT_DIR": "/x", "http_proxy": "http://p"}, "SSL_CERT_DIR"},
-		{"uvx", map[string]string{"ssl_cert_file": "/x.pem", "HTTPS_PROXY": "http://p"}, "ssl_cert_file"},
+		{"npx", map[string]string{"NODE_EXTRA_CA_CERTS": "/x.pem", "HTTPS_PROXY": "http://p"}, "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY"},
+		{"npx", map[string]string{"SSL_CERT_FILE": "/x.pem", "all_proxy": "http://p"}, "SSL_CERT_FILE", "all_proxy"},
+		{"npx", map[string]string{"SSL_CERT_DIR": "/x", "HTTP_PROXY": "http://p"}, "SSL_CERT_DIR", "HTTP_PROXY"},
+		{"npx", map[string]string{"NODE_EXTRA_CA_CERTS": "/x.pem", "proxy": "http://p"}, "NODE_EXTRA_CA_CERTS", "proxy"},
+		{"uvx", map[string]string{"SSL_CERT_DIR": "/x", "http_proxy": "http://p"}, "SSL_CERT_DIR", "http_proxy"},
+		{"uvx", map[string]string{"ssl_cert_file": "/x.pem", "HTTPS_PROXY": "http://p"}, "ssl_cert_file", "HTTPS_PROXY"},
+		// Names are read as the runner reads them, and the first of each is named.
+		{"npx", map[string]string{" SSL_CERT_FILE ": "/x.pem", " HTTPS_PROXY": "http://p"}, "SSL_CERT_FILE", "HTTPS_PROXY"},
+		{"npx", map[string]string{"SSL_CERT_FILE": "/x.pem", "NODE_EXTRA_CA_CERTS": "/y.pem", "HTTPS_PROXY": "http://p", "ALL_PROXY": "http://p"}, "NODE_EXTRA_CA_CERTS", "ALL_PROXY"},
 		// node's own variable is not one uv reads.
-		{"uvx", map[string]string{"NODE_EXTRA_CA_CERTS": "/x.pem", "HTTPS_PROXY": "http://p"}, ""},
+		{"uvx", map[string]string{"NODE_EXTRA_CA_CERTS": "/x.pem", "HTTPS_PROXY": "http://p"}, "", ""},
 		// What a server's HTTP client reads, and the runner does not.
-		{"uvx", map[string]string{"REQUESTS_CA_BUNDLE": "/x.pem", "HTTPS_PROXY": "http://p"}, ""},
-		{"npx", map[string]string{"NODE_EXTRA_CA_CERTS": "/x.pem", "NO_PROXY": "localhost"}, ""},
-		{"npx", map[string]string{"HTTPS_PROXY": "http://p", "HTTP_PROXY": "http://p"}, ""},
+		{"uvx", map[string]string{"REQUESTS_CA_BUNDLE": "/x.pem", "HTTPS_PROXY": "http://p"}, "", ""},
+		{"npx", map[string]string{"NODE_EXTRA_CA_CERTS": "/x.pem", "NO_PROXY": "localhost"}, "", ""},
+		{"npx", map[string]string{"HTTPS_PROXY": "http://p", "HTTP_PROXY": "http://p"}, "", ""},
 	} {
 		res := resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server",
 			mcpEntry{Command: tc.command, Args: []string{"allowed"}, Environment: tc.env})
-		if res.Unresolved != (tc.refused != "") || tc.refused != "" && !strings.Contains(res.Reason, strconv.Quote(tc.refused)) {
+		want := fmt.Sprintf("sets a certificate authority (%q) together with a proxy (%q)", tc.refused, tc.proxy)
+		if res.Unresolved != (tc.refused != "") || tc.refused != "" && !strings.Contains(res.Reason, want) {
 			t.Errorf("%s %v: unresolved = %v (%s), want refusal of %q", tc.command, tc.env, res.Unresolved, res.Reason, tc.refused)
 		}
 	}
@@ -483,24 +493,34 @@ func TestShownText(t *testing.T) {
 		"npx ":                                  "npx",
 		" \t":                                   "",
 		"u:p@ss@host":                           "…@host",
-		"https:user:tok@host/x.tgz?token=1":     "…@host/x.tgz",
-		"http://u:p@[::1]:80/x?q#f":             "http://…@[::1]:80/x",
+		"https:user:tok@host/x.tgz?token=1":     "…@host/x.tgz…",
+		"http://u:p@[::1]:80/x?q#f":             "http://…@[::1]:80/x…",
 		"http://[::1]:80/x":                     "http://[::1]:80/x",
 		"git+https://user:tok@github.com/a/b":   "git+https://…@github.com/a/b",
-		"https://example.com/x.tgz?token=abc#f": "https://example.com/x.tgz",
+		"https://example.com/x.tgz?token=abc#f": "https://example.com/x.tgz…",
 		"https://example.com/a@b":               "https://example.com/a@b",
 		"https://tok@example.com/a":             "https://…@example.com/a",
 		// No scheme: credentials are what has a ":" before the "@".
-		"user:SECRETpw@host/x":       "…@host/x",
-		"a:u:SECRET@h":               "…@h",
-		"pkg@npm:SECRET@other://x":   "…@other://x",
-		"foo?tok=SECRET&u=http://x":  "foo",
+		"user:SECRETpw@host/x": "…@host/x",
+		"a:u:SECRET@h":         "…@h",
+		// A spec protocol before the ":" is not the name half of a credential.
+		"alias@npm:real@1.0": "alias@npm:real@1.0",
+		"npm:real@1.0":       "npm:real@1.0",
+		"jsr:@std/x@1":       "jsr:@std/x@1",
+		"npm:u:SECRET@1.0":   "…@1.0",
+		// Each part of a path is looked at, whichever slash divides them.
+		"//u:SECRETpw@h/x":           "//…@h/x",
+		"x/u:SECRETpw@h":             "x/…@h",
+		`C:\Users\me@corp\npx.cmd`:   `C:\Users\me@corp\npx.cmd`,
+		`C:\py@3\python.exe`:         `C:\py@3\python.exe`,
+		"foo?tok=SECRET&u=http://x":  "foo…",
 		"git@github.com:a/b":         "git@github.com:a/b",
 		"pkg@1.2.3":                  "pkg@1.2.3",
 		"@scope/pkg":                 "@scope/pkg",
-		"github:user/repo#semver:^1": "github:user/repo",
+		"github:user/repo#semver:^1": "github:user/repo…",
 		"@scope/pkg@1.2.3":           "@scope/pkg@1.2.3",
-		strings.Repeat("é", 400):     strings.Repeat("é", maxShownTextRunes) + "…",
+		strings.Repeat("é", 400):     strings.Repeat("é", 256) + "…",
+		strings.Repeat("é", 256):     strings.Repeat("é", 256),
 		"":                           "",
 	} {
 		if got := shownText(in); got != want {
@@ -511,15 +531,15 @@ func TestShownText(t *testing.T) {
 	// Through a resolution: the reason names the executable and not its arguments.
 	res := resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server",
 		mcpEntry{Command: "node server.js --token=sk-live-secret"})
-	if !res.Unresolved || strings.Contains(string(mustJSON(res)), "sk-live-secret") || !strings.Contains(res.Reason, `a command line beginning "node…"`) {
+	if !res.Unresolved || strings.Contains(string(mustJSON(res)), "sk-live-secret") || !strings.Contains(res.Reason, `the stdio command, beginning "node…", holds whitespace`) {
 		t.Errorf("reason = %q, want the executable named and the token left out", res.Reason)
 	}
 	// A command line is called one, whatever its words look like, and a command
 	// that is one word keeps the reason it always had.
 	for command, want := range map[string]string{
-		"node ./server.js":  `the stdio command is a command line beginning "node…"`,
-		"npx -y @scope/pkg": `the stdio command is a command line beginning "npx…", not a bare package runner; put the runner alone in the command and the rest in its arguments`,
-		"/usr/bin/env npx":  `the stdio command is a command line beginning "/usr/bin/env…"`,
+		"node ./server.js":  `the stdio command, beginning "node…", holds whitespace`,
+		"npx -y @scope/pkg": `the stdio command, beginning "npx…", holds whitespace: it is a command line or a path with a space, not a bare package runner (npx or uvx alone, with everything else in its arguments)`,
+		"/usr/bin/env npx":  `the stdio command, beginning "/usr/bin/env…", holds whitespace`,
 		"./bin/server":      `stdio command "./bin/server" is a path, not a bare package runner`,
 		"node":              `stdio command "node" is not a supported package runner`,
 	} {

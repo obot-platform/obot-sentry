@@ -267,14 +267,16 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 	}
 
 	// What the row says ran is the first word Cursor reported, unless the
-	// entry's command or an argument has a ${…} reference. Cursor reports a
-	// command after expanding those, so its first word could then be the value
-	// of a variable, and the entry's own first word is reported in its place.
+	// entry's command has a ${…} reference, or is blank before an argument that
+	// has one. Cursor reports a command after expanding those, so its first
+	// word could then be the value of a variable, and the entry's own first
+	// word is reported in its place.
 	ranAs := func(reported string) string {
 		if reported == "" {
 			return "" // Cursor reported a URL: nothing ran.
 		}
-		if strings.Contains(command, "${") || slices.ContainsFunc(entry.Args, func(arg string) bool { return strings.Contains(arg, "${") }) {
+		blank := strings.TrimSpace(command) == ""
+		if strings.Contains(command, "${") || blank && slices.ContainsFunc(entry.Args, func(arg string) bool { return strings.Contains(arg, "${") }) {
 			return loggedExecutable(executableOf(command))
 		}
 		return loggedExecutable(reported)
@@ -704,7 +706,7 @@ func cursorServerTable(data []byte) (set serverSet, res loadResult, why string) 
 			if errors.Is(err, errJSONCTooDeep) {
 				return nil, loadUnusable, fmt.Sprintf("it is nested more than %d levels deep", maxJSONCDepth)
 			}
-			return nil, loadUnusable, "it is not JSON, with or without comments: " + shownParseError(err, lineOf(len(data)))
+			return nil, loadUnusable, "it is not JSON, with or without comments: " + shownParseError(err, data, lineOf)
 		}
 		return serverSet{}, loadOK, ""
 	}
@@ -732,24 +734,49 @@ func cursorServerTable(data []byte) (set serverSet, res loadResult, why string) 
 	return set, loadOK, ""
 }
 
-// shownParseError is a JSONC parse error as it may be quoted in a reason: where
-// the parser stopped, and nothing of the file. The parser's own message quotes
-// the literal it could not read, which can be a whole string: an unquoted
-// token, or a key pasted with its line breaks.
-func shownParseError(err error, lines int) string {
-	m := parseErrorPosition.FindStringSubmatch(err.Error())
+// shownParseError is a JSONC parse error as it may be quoted in a reason: the
+// line the parser stopped on, and of the file at most the one character it
+// stopped at. The parser's message for a literal it could not read quotes the
+// whole literal, which can be a secret: an unquoted token, or a key pasted with
+// its line breaks.
+//
+// The parser counts lines by line feeds alone, so its position is turned back
+// into an offset, and lineOf gives the line an editor shows.
+func shownParseError(err error, data []byte, lineOf func(int) int) string {
+	msg := err.Error()
+	m := parseErrorPosition.FindStringSubmatch(msg)
 	if m == nil {
 		return "the parser could not read it"
 	}
-	// The text is parsed with a line feed added, so a position past the last
-	// line is the end of the file.
-	if line, convErr := strconv.Atoi(m[1]); convErr == nil && line > lines {
+	line, _ := strconv.Atoi(m[1])
+	column, _ := strconv.Atoi(m[2])
+	offset := 0
+	for range line - 1 {
+		next := bytes.IndexByte(data[offset:], '\n')
+		if next < 0 {
+			offset = len(data)
+			break
+		}
+		offset += next + 1
+	}
+	offset += column - 1
+	if offset >= len(data) {
+		// The text is parsed with a line feed added, so this is the end.
 		return "the file ends before the JSON does"
 	}
-	return "the parser stopped at " + m[0]
+	where := fmt.Sprintf("the parser stopped on line %d", lineOf(offset))
+	if c := parseErrorCharacter.FindString(msg); c != "" {
+		// One character, as the parser quotes it: an invisible one shows as its
+		// code point.
+		where += ", at an " + c
+	}
+	return where
 }
 
-var parseErrorPosition = regexp.MustCompile(`line (\d+), column \d+`)
+var (
+	parseErrorPosition  = regexp.MustCompile(`line (\d+), column (\d+)`)
+	parseErrorCharacter = regexp.MustCompile(`invalid character '(?:[^'\\]|\\.[0-9a-fA-F]*)' [a-z -]{1,40}$`)
+)
 
 // cursorServerEntry decodes one mcp.json entry by exact key. Like decodeServers
 // it never drops a key: an entry that cannot be decoded is a configured server

@@ -633,10 +633,14 @@ func TestCursorUnreadableReasonSaysWhy(t *testing.T) {
 		"carriage return, old Mac line endings": {"{\r \"a\": 1, // x\r \"b\": 2}", "(the // comment on line 2 holds a carriage return that no line feed follows)"},
 		"cut short":                             {`{"mcpServers": {"srv": {"command": "npx"`, "(it is not JSON, with or without comments: the file ends before the JSON does)"},
 		"too deep":                              {strings.Repeat("[", maxJSONCDepth+1), "(it is nested more than 10000 levels deep)"},
-		"syntax":                                {"{\n \"mcpServers\": {,}\n}", "(it is not JSON, with or without comments: the parser stopped at line 2, column 17)"},
-		"not an object":                         {`["mcpServers"]`, "(it is not a JSON object)"},
-		"mcpServers not a table":                {`{"mcpServers": 1}`, "(its mcpServers is not an object)"},
-		"too large":                             {good + strings.Repeat(" ", cursorMCPConfigMaxBytes), "(it could not be opened, is not a file, or is larger than 1048576 bytes)"},
+		"syntax":                                {"{\n \"mcpServers\": {,}\n}", "(it is not JSON, with or without comments: the parser stopped on line 2, at an invalid character ',' at start of value)"},
+		// The parser counts line feeds; the reason counts as an editor does.
+		"syntax, old Mac line endings":    {"{\r \"a\": 1,\r \"b\": x}", "(it is not JSON, with or without comments: the parser stopped on line 3)"},
+		"cut short, old Mac line endings": {"{\r \"a\": [1,", "(it is not JSON, with or without comments: the file ends before the JSON does)"},
+		"invisible character":             {"{\n \"a\": 1,\n\u00a0\"b\": 2}", "(it is not JSON, with or without comments: the parser stopped on line 3, at an invalid character '\\u00a0'"},
+		"not an object":                   {`["mcpServers"]`, "(it is not a JSON object)"},
+		"mcpServers not a table":          {`{"mcpServers": 1}`, "(its mcpServers is not an object)"},
+		"too large":                       {good + strings.Repeat(" ", cursorMCPConfigMaxBytes), "(it could not be opened, is not a file, or is larger than 1048576 bytes)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, "darwin")
@@ -683,7 +687,7 @@ func TestCursorUnreadableReasonSaysWhy(t *testing.T) {
 	} {
 		f.write(f.homePath(".cursor", "mcp.json"), content)
 		res := Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", ""))
-		if !res.Unresolved || strings.Contains(res.Reason, "sk-live-secret") || !strings.Contains(res.Reason, "the parser stopped at line ") {
+		if !res.Unresolved || strings.Contains(res.Reason, "sk-live-secret") || !strings.Contains(res.Reason, "the parser stopped on line 1") {
 			t.Errorf("%s: reason = %q, want only where the parser stopped", name, res.Reason)
 		}
 	}

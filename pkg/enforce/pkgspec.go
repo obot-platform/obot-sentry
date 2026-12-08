@@ -98,6 +98,7 @@ var (
 		"HTTP_PROXY":  {},
 		"HTTPS_PROXY": {},
 		"ALL_PROXY":   {},
+		"PROXY":       {}, // npm's fallback, for a registry that is not https
 	}
 )
 
@@ -188,32 +189,31 @@ var uvxInheritedConfigEnv = map[string]struct{}{
 }
 
 func unsafeConfiguredPackageEnv(run runner, env map[string]string) (string, bool) {
-	names := slices.Sorted(maps.Keys(env))
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(env)) {
 		if packageEnvAffectsIdentity(run, name, true) {
 			return name, true
 		}
 	}
-	// A certificate authority and a proxy in the same entry.
+	return "", false
+}
+
+// registryStandInEnv finds a certificate authority and a proxy set in the same
+// entry, and returns the first of each by name.
+func registryStandInEnv(run runner, env map[string]string) (authority, proxy string, ok bool) {
 	authorities := npxCertificateAuthorityEnv
 	if run == runnerUVX {
 		authorities = uvxCertificateAuthorityEnv
 	}
-	var authority string
-	proxied := false
-	for _, name := range names {
+	for _, name := range slices.Sorted(maps.Keys(env)) {
 		upper := strings.ToUpper(strings.TrimSpace(name))
-		if _, ok := authorities[upper]; ok && authority == "" {
+		if _, found := authorities[upper]; found && authority == "" {
 			authority = name
 		}
-		if _, ok := registryProxyEnv[upper]; ok {
-			proxied = true
+		if _, found := registryProxyEnv[upper]; found && proxy == "" {
+			proxy = name
 		}
 	}
-	if authority != "" && proxied {
-		return authority, true
-	}
-	return "", false
+	return authority, proxy, authority != "" && proxy != ""
 }
 
 // malformedPackageEnvName finds a configured name that is not a variable's name
@@ -306,6 +306,13 @@ func packageEnvAffectsIdentity(run runner, name string, configured bool) bool {
 			if strings.HasPrefix(name, "CONDA_") || strings.HasPrefix(name, "_CONDA_") {
 				return true
 			}
+			// On macOS the interpreter takes this as the path of the launcher
+			// that started it, and loads the virtual environment beside it. Run
+			// with uvx 0.13 and a uv-managed python: a .pth file in a directory
+			// named this way ran as the interpreter started.
+			if name == "__PYVENV_LAUNCHER__" {
+				return true
+			}
 			return strings.HasPrefix(name, "UV_")
 		}
 		_, ok := uvxInheritedConfigEnv[name]
@@ -330,7 +337,7 @@ func parseRunner(command string, goos string) (runner, error) {
 	if strings.ContainsFunc(command, unicode.IsSpace) {
 		// A whole command line in the command field. Which of its words is a path
 		// or a runner is not the point: the runner has to stand alone.
-		return 0, fmt.Errorf("the stdio command is a command line beginning %q, not a bare package runner; put the runner alone in the command and the rest in its arguments", shownText(command))
+		return 0, fmt.Errorf("the stdio command, beginning %q, holds whitespace: it is a command line or a path with a space, not a bare package runner (npx or uvx alone, with everything else in its arguments)", shownText(command))
 	}
 	if strings.ContainsAny(command, `/\`) {
 		return 0, fmt.Errorf("stdio command %q is a path, not a bare package runner", shownText(command))
@@ -931,20 +938,9 @@ func shownText(s string) string {
 	}
 	// What follows "?" or "#" is a query or a fragment, wherever it is.
 	if i := strings.IndexAny(s, "?#"); i >= 0 {
-		s = s[:i]
+		s, cut = s[:i], true
 	}
-	// Credentials come before the last "@" of the part that names a host. After
-	// a scheme, that part runs to the next "/", and anything before its "@" is
-	// one. With no scheme, or before one, it runs to the first "/", and only
-	// text with a ":" in it is, which leaves "@scope/pkg", "pkg@1.2.3" and
-	// "git@host:path" alone.
-	head := s
-	if slash := strings.Index(s, "/"); slash >= 0 {
-		head = s[:slash]
-	}
-	if at := strings.LastIndex(head, "@"); at > 0 && strings.Contains(head[:at], ":") {
-		s = "…" + s[at:]
-	}
+	// After a scheme, whatever comes before the "@" of the host is a credential.
 	if scheme := strings.Index(s, "://"); scheme >= 0 {
 		start := scheme + 3
 		host := s[start:]
@@ -955,6 +951,20 @@ func shownText(s string) string {
 			s = s[:start] + "…" + s[start+at:]
 		}
 	}
+	// Anywhere else, "name:secret@" within one part of a path is one. The parts
+	// are taken apart at "/" and "\\" and put back as they were.
+	var out strings.Builder
+	for len(s) > 0 {
+		end := strings.IndexAny(s, `/\`)
+		part, sep := s, ""
+		if end >= 0 {
+			part, sep = s[:end], s[end:end+1]
+		}
+		out.WriteString(redactedPart(part))
+		out.WriteString(sep)
+		s = s[len(part)+len(sep):]
+	}
+	s = out.String()
 	if runes := []rune(s); len(runes) > maxShownTextRunes {
 		return string(runes[:maxShownTextRunes]) + "…"
 	}
@@ -962,4 +972,35 @@ func shownText(s string) string {
 		s += "…"
 	}
 	return s
+}
+
+// specProtocols are the prefixes a package spec may carry before a ":", which
+// are not the name half of a credential: "npm:real@1.0" is a package.
+var specProtocols = map[string]struct{}{
+	"npm": {}, "jsr": {}, "github": {}, "gitlab": {}, "bitbucket": {}, "gist": {},
+	"file": {}, "link": {}, "workspace": {},
+}
+
+// redactedPart replaces "name:secret" before the last "@" of one part of a
+// path. It leaves alone "pkg@1.2.3", "@scope", "git@host:path", which have no
+// ":" before the "@", and "npm:real@1.0" and "alias@npm:real@1.0", where what
+// precedes the ":" is a spec protocol.
+func redactedPart(part string) string {
+	at := strings.LastIndex(part, "@")
+	if at <= 0 {
+		return part
+	}
+	before := part[:at]
+	colon := strings.Index(before, ":")
+	if colon < 0 {
+		return part
+	}
+	prefix := before[:colon]
+	if i := strings.LastIndex(prefix, "@"); i >= 0 {
+		prefix = prefix[i+1:]
+	}
+	if _, ok := specProtocols[strings.ToLower(prefix)]; ok && !strings.Contains(before[colon+1:], ":") {
+		return part
+	}
+	return "…" + part[at:]
 }

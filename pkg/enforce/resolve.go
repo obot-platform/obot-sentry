@@ -243,6 +243,11 @@ func resolvedStdio(env Env, matchedKey string, entry mcpEntry, executable string
 		return fail(fmt.Sprintf(
 			"stdio package runner environment variable %q can change which code executes", shownText(name)))
 	}
+	if authority, proxy, ok := registryStandInEnv(run, entry.Environment); ok {
+		return fail(fmt.Sprintf(
+			"the entry's environment sets a certificate authority (%q) together with a proxy (%q), and together they can stand in for the package registry; remove one from the entry, or set it in the environment the agent starts in",
+			shownText(authority), shownText(proxy)))
+	}
 	if entry.runnerUnverifiable != "" {
 		return fail(entry.runnerUnverifiable)
 	}

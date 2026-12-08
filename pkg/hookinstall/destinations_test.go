@@ -2,8 +2,6 @@ package hookinstall
 
 import (
 	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
 
 	"github.com/obot-platform/obot-sentry/pkg/localagent"
@@ -66,13 +64,6 @@ func TestDestinationsModel(t *testing.T) {
 			{Agent: localagent.Cursor, Label: "Cursor", Scope: ScopeMachine, Format: FormatJSON, Abs: `C:\ProgramData\Cursor\hooks.json`},
 			{Agent: localagent.VSCode, Label: "VS Code settings", Scope: ScopeUser, Format: FormatJSONC, Rel: "AppData/Roaming/Code/User/settings.json"},
 			{Agent: localagent.Kiro, Label: "Kiro", Scope: ScopeUser, Format: FormatJSON, Rel: ".kiro/hooks/obot-sentry.json"},
-		}
-		// Where ProgramData is not C:\ProgramData, the file the hooks used to be
-		// installed in is still visited, to remove them.
-		if previous := winJoin(programData, "Cursor", "hooks.json"); !strings.EqualFold(previous, `C:\ProgramData\Cursor\hooks.json`) {
-			want = append(want, Destination{Agent: localagent.Cursor, Label: "Cursor (previous location)", Scope: ScopeMachine, Format: FormatJSON, Abs: previous, Retired: true})
-		} else if runtime.GOOS != "windows" {
-			t.Fatal("the model did not relocate ProgramData")
 		}
 		assertDestinations(t, dests, want)
 	})

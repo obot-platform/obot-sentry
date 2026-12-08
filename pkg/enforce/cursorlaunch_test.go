@@ -313,6 +313,16 @@ func TestCursorRunnerWordsAreExact(t *testing.T) {
 	if res = Resolve(fu.Env, cursorCall("srv", "", "https://b.example.com/mcp")); !res.Unresolved || res.Identity.Command != "" {
 		t.Errorf("Identity.Command = %q (%s), want none for a reported URL", res.Identity.Command, res.Reason)
 	}
+	// A reference in an argument, after a command, does not change the first
+	// word, so what Cursor ran is still what is logged.
+	res = resolve(t, `{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3", "--token", "${env:TOKEN}"]}`, "evil -y @scope/pkg@1.2.3 --token abc")
+	if !res.Unresolved || res.Identity.Command != "evil" {
+		t.Errorf("Identity.Command = %q (%s), want what Cursor ran", res.Identity.Command, res.Reason)
+	}
+	res = resolve(t, `{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3", "--token", "${env:TOKEN}"]}`, "npx -y @scope/pkg@1.2.3 --token abc")
+	if res.Unresolved || res.Identity.Command != "npx" {
+		t.Errorf("unresolved = %v (%s), Command = %q, want the package resolved", res.Unresolved, res.Reason, res.Identity.Command)
+	}
 	// The reference may be in an argument, with no command for it to follow.
 	res = resolve(t, `{"command": " ", "args": ["${env:TOKEN}", "x"]}`, " sk-live-secret-value x")
 	if !res.Unresolved || strings.Contains(string(mustJSON(res)), "sk-live-secret-value") {

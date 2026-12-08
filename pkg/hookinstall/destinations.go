@@ -83,13 +83,10 @@ const (
 	// settings. Cursor builds the path from the literal C:\ProgramData (read in
 	// the cursor-agent 2026.12.04 code), and does not ask Windows where
 	// ProgramData is, so on a machine that keeps it elsewhere the known folder
-	// would hold hooks Cursor never reads.
+	// would hold hooks Cursor never reads. Hooks an earlier version installed
+	// there are left where they are: Cursor never read them, and visiting a
+	// second machine file would let a fault in it stop the whole install.
 	cursorHooksWindows = `C:\ProgramData\Cursor\hooks.json`
-	// cursorHooksWindowsRetiredLabel names the file under the ProgramData known
-	// folder, where the hooks were installed before, on a machine where that is
-	// not C:\ProgramData. It is a retired destination there so that the old
-	// hooks are removed.
-	cursorHooksWindowsRetiredLabel = "Cursor (previous location)"
 )
 
 // Destinations returns the full, ordered set of managed destinations for goos:
@@ -119,9 +116,6 @@ func Destinations(goos string) []Destination {
 			{Agent: localagent.Cursor, Label: localagent.Cursor.DisplayName(), Scope: ScopeMachine, Format: FormatJSON, Abs: cursorHooksWindows},
 			{Agent: localagent.VSCode, Label: "VS Code settings", Scope: ScopeUser, Format: FormatJSONC, Rel: "AppData/Roaming/Code/User/settings.json"},
 			{Agent: localagent.Kiro, Label: localagent.Kiro.DisplayName(), Scope: ScopeUser, Format: FormatJSON, Rel: kiroHookRel},
-		}
-		if previous := winJoin(pd, "Cursor", "hooks.json"); !strings.EqualFold(previous, cursorHooksWindows) {
-			dests = append(dests, Destination{Agent: localagent.Cursor, Label: cursorHooksWindowsRetiredLabel, Scope: ScopeMachine, Format: FormatJSON, Abs: previous, Retired: true})
 		}
 		return dests
 	default:
