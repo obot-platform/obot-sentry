@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -432,6 +435,11 @@ func cursorServers(loader *configLoader, path string) func(context.Context) (ser
 		if ctx.Err() != nil {
 			return nil, loadUnusable
 		}
+		if res == loadUnusable && pathThroughNonDirectory(path) {
+			// Such as a .cursor that is a regular file. No file can be at this path,
+			// so it is absent rather than present and unreadable.
+			res = loadAbsent
+		}
 		var set serverSet
 		if res == loadOK {
 			set, res = cursorServerTable(data)
@@ -439,6 +447,13 @@ func cursorServers(loader *configLoader, path string) func(context.Context) (ser
 		loader.jsonServerSets[path] = cachedServerSet{set: set, res: res}
 		return set, res
 	}
+}
+
+// pathThroughNonDirectory reports whether path runs through something that is
+// not a directory, which is ENOTDIR and not the file being unreadable.
+func pathThroughNonDirectory(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, syscall.ENOTDIR)
 }
 
 func cursorServerTable(data []byte) (serverSet, loadResult) {
