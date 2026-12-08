@@ -16,7 +16,7 @@ Each agent names servers differently:
 
 ## Cursor
 
-Cursor's `beforeMCPExecution` payload names the server and reports what Cursor launched for it. For a stdio server, `command` is the entry's command and arguments joined by spaces. For a remote server, `url` is the entry's URL as written. Both are reported after Cursor expands `${env:...}` references.
+Cursor's `beforeMCPExecution` payload names the server and reports what Cursor launched for it. For a stdio server, `command` is the entry's command and arguments joined by spaces. For a remote server, `url` is the entry's URL as written. Both are reported after Cursor expands references such as `${env:NAME}`.
 
 The hook reads the server's entry from `.cursor/mcp.json` in each workspace root and from `~/.cursor/mcp.json`, then checks the entry against the payload. The entry identifies the server only when the two agree:
 
@@ -27,7 +27,7 @@ They disagree when `mcp.json` changed after Cursor started the server, because C
 
 An entry with both a `command` and a `url` is identified by the one Cursor reports that it used.
 
-The hook matches names, keys, commands, and URLs exactly as written:
+The hook does not trim or change the case of names, keys, commands, or URLs before it reads them:
 
 - It reads `mcp.json` keys in their exact case, as Cursor does. A key such as `Command` or `URL` is ignored.
 - It does not trim a server name. `srv` and `srv ` are different keys.
@@ -47,16 +47,16 @@ The payload does not report the server's environment or start folder, so the hoo
 
 Cursor reports what it launched by server name, so when two servers share a name the report can describe the other one. The hook therefore does not identify a name that could be more than one server:
 
-- A name declared differently in more than one scope is unidentified. The hook compares the command, arguments, URL, `env`, `envFile`, and `cwd`. It compares `type` only for an entry that has both a `command` and a `url`. Rename one of them.
+- A name declared differently in more than one scope is unidentified. The hook compares the command, the arguments, the whole URL including its query string, and the names and values in `env`. An entry that sets `envFile` or `cwd` differs from one that does not. The hook compares `type` only for an entry that has both a `command` and a `url`. So the same server with a different token in each scope is unidentified. Rename one of them.
 - A name such as `user-linear` could be the key `user-linear` or the key `linear`. It is unidentified when both keys exist, in the same file or in different ones, with different definitions.
 - A server that a Cursor plugin registers arrives with a name that starts with `plugin-`. The hook does not read plugin configuration, so these servers are unidentified. So is an `mcp.json` key with such a name, with or without a `user-` prefix.
 - A server that a Cursor IDE extension registers arrives with a name that starts with `extension-`. The extension chooses what it launches and with what environment, and the hook can't read that, so these servers are unidentified. So is an `mcp.json` key with such a name, with or without a `user-` prefix. Rename such a key.
 
 Every Cursor server is unidentified in these cases, because a file the hook did not read might declare the name too:
 
-- One of the `mcp.json` files is there and the hook can't read it or parse it. The decision log names the file. Fix or remove it. An empty file, a file with only comments, and a file whose `mcpServers` is `null` declare no servers and are fine. The hook also reports a file that it could not open for a reason other than the file being absent, such as a folder it has no permission to search.
-- Cursor reports a workspace root that is not an absolute path.
-- `CURSOR_PRIVATE_INFERENCE_CONFIG` is set in the hook's environment. Cursor loads MCP servers from the file it names, and the hook does not read that file.
+- One of the `mcp.json` files is there and the hook can't read it or parse it. The decision log names the file. Fix or remove it. This includes a syntax error, a folder in the file's place, and a file over 8 MB. The hook accepts comments and trailing commas. It rejects a few things Cursor may accept, such as a carriage return that is not part of a Windows line ending, because the two parsers could read such a file differently. An empty file, a file with only comments, a file that holds only `null`, and a file with no `mcpServers` or a `null` one declare no servers and are fine. The hook also reports a file that it could not open for a reason other than the file being absent, such as a folder it has no permission to search.
+- Cursor reports a workspace root that is not an absolute path, or one with a character that is not valid text.
+- `CURSOR_PRIVATE_INFERENCE_CONFIG` is set to a value that is not empty in the hook's environment. Cursor loads MCP servers from the file it names, and the hook does not read that file.
 
 Cursor also loads MCP servers from `/Library/Application Support/Cursor/private-inference.toml`. The hook does not read it. A server defined only there is unidentified. Only an administrator can write that file, so the hook does not check whether it repeats a name from `mcp.json`. Both private inference sources come from reading the cursor-agent 2026.12.04 code, not from testing them.
 
@@ -71,7 +71,7 @@ A current Cursor sends the same thing in two other cases, and those calls are un
 
 ### Diagnosing a Cursor block
 
-To reproduce a hook call with `enforce resolve`, pass the payload's `command` or `url` as `--command` or `--url`. Without either, the hook has no report to check, and it shows what the entry says. An entry with both a `command` and a `url` is then unidentified, because only the payload says which one Cursor used.
+To reproduce a hook call with `enforce resolve`, pass the payload's `command` or `url` as `--command` or `--url`. Pass the payload's `mcp_server_url` as `--url` when it has no `url`. Without either flag, the hook has no report to check. It then shows what the entry says and still applies the checks that need only the entry. An entry with both a `command` and a `url` is unidentified in that case, because only the payload says which one Cursor used.
 
 ### Known limitation: a package entry changed after the server starts
 

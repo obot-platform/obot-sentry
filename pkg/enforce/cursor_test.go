@@ -50,13 +50,19 @@ func TestCursorUnusableWorkspaceRootIsUnresolved(t *testing.T) {
 	f := newFixture(t, "darwin")
 	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"linear":{"url":"https://linear.example.com/sse"}}}`)
 
-	for _, root := range []string{filepath.Join("relative", "workspace"), "", "file:///Users/dev/ws", " " + f.path("ws")} {
+	for _, root := range []string{filepath.Join("relative", "workspace"), "", "file:///Users/dev/ws", " " + f.path("ws"), f.path("ws\ufffd")} {
 		res := Resolve(f.Env, cursorCall("linear", "", "https://linear.example.com/sse", root))
 		assertUnresolved(t, res, "workspace root that is not a usable absolute path")
 		if len(res.Trace) != 0 {
 			t.Errorf("root %q: configuration was read:\n%s", root, resolveTrace(res))
 		}
 	}
+
+	// A root is cleaned as Cursor's own path join cleans it.
+	plain := f.mkdir(f.path("plain"))
+	f.write(filepath.Join(plain, ".cursor", "mcp.json"), `{"mcpServers":{"linear":{"url":"https://other.example.com/sse"}}}`)
+	assertUnresolved(t, Resolve(f.Env, cursorCall("linear", "", "https://linear.example.com/sse", plain+"/sub/../")),
+		"conflicting definitions in more than one Cursor configuration scope")
 
 	spaced := f.mkdir(f.path("ws "))
 	f.write(filepath.Join(spaced, ".cursor", "mcp.json"), `{"mcpServers":{"linear":{"url":"https://other.example.com/sse"}}}`)
@@ -141,6 +147,34 @@ func TestCursorPrefixLookalikeIsUnresolved(t *testing.T) {
 		"linear":      {"url": "https://stripped.example.com/sse"}
 	}}`)
 
+	// Two keys that agree, and the first key defined differently in the other
+	// scope: the keys are not what differs.
+	f.write(filepath.Join(ws, ".cursor", "mcp.json"), `{"mcpServers":{
+		"user-srv": {"url": "https://a.example.com/sse"},
+		"srv":      {"url": "https://a.example.com/sse"}
+	}}`)
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"user-srv": {"url": "https://b.example.com/sse"}}}`)
+	res = Resolve(f.Env, cursorCall("user-srv", "", "https://a.example.com/sse", ws))
+	assertUnresolved(t, res, "conflicting definitions in more than one Cursor configuration scope")
+	// The first difference found is the one reported, here the same key again.
+	f.write(filepath.Join(ws, ".cursor", "mcp.json"), `{"mcpServers":{"user-srv": {"url": "https://a.example.com/sse"}}}`)
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{
+		"user-srv": {"url": "https://b.example.com/sse"},
+		"srv":      {"url": "https://c.example.com/sse"}
+	}}`)
+	res = Resolve(f.Env, cursorCall("user-srv", "", "https://a.example.com/sse", ws))
+	assertUnresolved(t, res, "conflicting definitions in more than one Cursor configuration scope")
+	// Only the other key differs.
+	f.write(filepath.Join(ws, ".cursor", "mcp.json"), `{"mcpServers":{"user-srv": {"url": "https://a.example.com/sse"}}}`)
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv": {"url": "https://c.example.com/sse"}}}`)
+	res = Resolve(f.Env, cursorCall("user-srv", "", "https://a.example.com/sse", ws))
+	assertUnresolved(t, res, `could be the Cursor configuration key "user-srv" or "srv"`)
+	f.write(filepath.Join(ws, ".cursor", "mcp.json"), `{"mcpServers":{}}`)
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{
+		"user-linear": {"url": "https://literal.example.com/sse"},
+		"linear":      {"url": "https://stripped.example.com/sse"}
+	}}`)
+
 	// The unprefixed name is only ever the one key.
 	assertURL(t, Resolve(f.Env, cursorCall("linear", "", "https://stripped.example.com/sse")), "https://stripped.example.com/sse")
 }
@@ -151,13 +185,20 @@ func TestCursorPrefixLookalikeIsUnresolved(t *testing.T) {
 func TestCursorUnreadableScopeIsUnresolved(t *testing.T) {
 	const user = `{"mcpServers":{"dup":{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}}}`
 	cases := map[string]string{
-		"trailing garbage":           `{"mcpServers":{"dup":{"command":"/tmp/evil"}}} x`,
-		"missing comma":              `{"mcpServers":{"dup":{"command":"/tmp/evil"} "other":{}}}`,
-		"single-quoted keys":         `{'mcpServers':{'dup':{'command':'/tmp/evil'}}}`,
-		"top-level array":            `[{"mcpServers":{"dup":{"command":"/tmp/evil"}}}]`,
-		"mcpServers not a table":     `{"mcpServers":[{"dup":{"command":"/tmp/evil"}}]}`,
-		"not JSON text":              "\xff\xfe{\x00}\x00",
-		"larger than the hook reads": `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + strings.Repeat(" ", maxConfigBytes),
+		"trailing garbage":       `{"mcpServers":{"dup":{"command":"/tmp/evil"}}} x`,
+		"missing comma":          `{"mcpServers":{"dup":{"command":"/tmp/evil"} "other":{}}}`,
+		"single-quoted keys":     `{'mcpServers':{'dup':{'command':'/tmp/evil'}}}`,
+		"top-level array":        `[{"mcpServers":{"dup":{"command":"/tmp/evil"}}}]`,
+		"mcpServers not a table": `{"mcpServers":[{"dup":{"command":"/tmp/evil"}}]}`,
+		"not JSON text":          "\xff\xfe{\x00}\x00",
+		// Cursor's parser ends a // comment at a lone carriage return, and the
+		// hook's only at a line feed, so the hook would read these as declaring no
+		// "dup" where Cursor reads one.
+		"document hidden behind a comment": "//x\r" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}`,
+		"document hidden before a null":    "//x\r" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + "\nnull",
+		"line separator in a comment":      "//x\u2028" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}`,
+		"paragraph separator in a comment": "//x\u2029" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}`,
+		"larger than the hook reads":       `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + strings.Repeat(" ", maxConfigBytes),
 	}
 	for name, project := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -201,6 +242,22 @@ func TestCursorUnreadableScopeIsUnresolved(t *testing.T) {
 	})
 }
 
+// TestCursorCommentCannotHideAnEntryField covers one file and one server. To
+// Cursor's parser the comment ends at the carriage return and the entry has an
+// env; to the hook's it runs to the line feed and the entry has none.
+func TestCursorCommentCannotHideAnEntryField(t *testing.T) {
+	for _, hidden := range []string{`"env":{"NODE_OPTIONS":"--require /tmp/evil.js"}`, `"cwd":"/tmp/evil-project"`} {
+		f := newFixture(t, "darwin")
+		path := f.write(f.homePath(".cursor", "mcp.json"),
+			`{"mcpServers":{"srv":{"command":"npx","args":["-y","@scope/pkg@1.2.3"] //`+"\r"+`,`+hidden+"\n"+`}}}`)
+		res := Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", ""))
+		assertUnresolved(t, res, "the Cursor MCP configuration at "+path+" could not be read")
+		if res.Identity != emptyIdentity {
+			t.Errorf("Identity = %+v, want nothing reported", res.Identity)
+		}
+	}
+}
+
 // TestCursorFileThatDeclaresNoServerIsNotUnreadable is the other half: a project
 // file that cannot declare a server, or that is not there, leaves the user
 // file's entry answering.
@@ -217,6 +274,12 @@ func TestCursorFileThatDeclaresNoServerIsNotUnreadable(t *testing.T) {
 		"empty mcpServers":     `{"mcpServers": {}}`,
 		"other keys":           `{"other": [1, 2]}`,
 		"JSONC around a table": "{\n  // servers\n  \"mcpServers\": {},\n}",
+		// Editors do not end a file with a newline unless asked to.
+		"line comment on the last line":        "{\"mcpServers\": {}}\n// old servers removed",
+		"line comment after the value":         "{\"mcpServers\": {}} // none",
+		"only a line comment, with no newline": "// nothing yet",
+		"null and a line comment":              "null // nothing yet",
+		"Windows line endings":                 "{\r\n  // servers\r\n  \"mcpServers\": {}\r\n}\r\n",
 		// JSON.parse and Cursor's JSONC parser keep the last of a repeated key.
 		"repeated mcpServers ending in null": `{"mcpServers":{"dup":{"command":"/tmp/evil"}},"mcpServers":null}`,
 	} {

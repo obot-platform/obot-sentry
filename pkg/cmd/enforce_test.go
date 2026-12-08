@@ -521,6 +521,13 @@ func TestEnforceResolveChecksACursorLaunch(t *testing.T) {
 			t.Errorf("%v: err = %v, want %q in:\n%s", tc.args, err, tc.want, stdout)
 		}
 	}
+	// A relative --cwd is a directory to resolve against, not a root Cursor sent.
+	t.Chdir(home)
+	if stdout, _, err := runCommand(t, enforceRoot(t, mdmconfig.Config{}),
+		"enforce", "resolve", "--agent", "cursor", "--cwd", ".", "--server", "pkg"); err != nil || !strings.Contains(stdout, "resolved: npm / @scope/pkg / 1.2.3") {
+		t.Errorf("relative --cwd: err = %v\n%s", err, stdout)
+	}
+
 	for _, tc := range []struct {
 		args []string
 		want string

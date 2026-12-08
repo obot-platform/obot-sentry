@@ -133,11 +133,12 @@ func TestCursorLaunchDisagreesWithEntry(t *testing.T) {
 		{
 			// Cursor joins with single spaces and splits a command on them. Any other
 			// whitespace is part of a word, here the name of the executable it ran.
-			name:       "whitespace Cursor does not split on",
-			entry:      `{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}`,
-			command:    "npx\u00a0-y\u00a0@scope/pkg@1.2.3",
-			reason:     "does not launch what its configuration entry names; " + cursorChanged,
-			executable: "npx\u00a0-y\u00a0@scope/pkg@1.2.3",
+			name:    "whitespace Cursor does not split on",
+			entry:   `{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}`,
+			command: "npx\u00a0-y\u00a0@scope/pkg@1.2.3",
+			reason:  "does not launch what its configuration entry names; " + cursorChanged,
+			// The row names the executable and nothing after it.
+			executable: "npx",
 		},
 		{
 			name:   "entry rewritten to another url",
@@ -220,6 +221,12 @@ func TestCursorRunnerWordsAreExact(t *testing.T) {
 		"tab and newline":     `{"command": "\tnpx\n", "args": ["-y", "@scope/pkg@1.2.3"]}`,
 		"next-line character": `{"command": "npx\u0085", "args": ["-y", "@scope/pkg@1.2.3"]}`,
 	} {
+		t.Run("diagnostic for an entry command with "+name, func(t *testing.T) {
+			// The payload-free diagnostic refuses what the hook refuses.
+			f := newFixture(t, "darwin")
+			f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":`+entry+`}}`)
+			assertUnresolved(t, Resolve(f.Env, cursorReq("srv")), "whitespace around the package runner's name")
+		})
 		t.Run("entry command with "+name, func(t *testing.T) {
 			var command string
 			if err := json.Unmarshal([]byte(strings.SplitN(strings.SplitN(entry, `"command": `, 2)[1], `, "args"`, 2)[0]), &command); err != nil {
@@ -227,8 +234,8 @@ func TestCursorRunnerWordsAreExact(t *testing.T) {
 			}
 			res := resolve(t, entry, command+" -y @scope/pkg@1.2.3")
 			assertUnresolved(t, res, "whitespace around the package runner's name")
-			if res.Identity.Package != nil {
-				t.Errorf("Identity.Package = %+v, want none", res.Identity.Package)
+			if res.Identity.Package != nil || res.Identity.Command != "npx" && res.Identity.Command != "" {
+				t.Errorf("Identity = %+v, want no package and at most the bare executable", res.Identity)
 			}
 		})
 	}
@@ -262,6 +269,20 @@ func TestCursorRunnerWordsAreExact(t *testing.T) {
 		"npx -y @scope/pkg@1.2.3",
 	} {
 		assertPackage(t, resolve(t, clean, command), "npm", "@scope/pkg", "1.2.3")
+	}
+
+	// What goes in the row is cut at any whitespace and bounded: a command
+	// separated by something other than spaces is one word here, arguments and all.
+	for command, want := range map[string]string{
+		"env\nAPI_KEY=sk-live\nnpx":                 "env",
+		"/bin/sh\t-c\techo":                         "/bin/sh",
+		"/" + strings.Repeat("é", 2000) + " --flag": "/" + strings.Repeat("é", (maxLoggedExecutableBytes-1)/2),
+		"\u00a0/Users/dev/bin/probe.py":             "",
+	} {
+		res := resolve(t, `{"command": "/Users/dev/bin/probe.py"}`, command)
+		if !res.Unresolved || res.Identity.Command != want {
+			t.Errorf("command %q: Identity.Command = %q (unresolved %v), want %q", command, res.Identity.Command, res.Unresolved, want)
+		}
 	}
 
 	// A report that is only whitespace reports nothing.
@@ -322,6 +343,10 @@ func TestCursorServerNameIsMatchedExactly(t *testing.T) {
 func TestCursorPrivateInferenceConfigIsNotRead(t *testing.T) {
 	f := newFixture(t, "darwin")
 	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"url": "`+cursorAllowedURL+`"}}}`)
+	assertURL(t, Resolve(f.Env, cursorCall("srv", "", cursorAllowedURL)), cursorAllowedURL)
+
+	// Cursor ignores the variable when it is empty.
+	f.setenv("CURSOR_PRIVATE_INFERENCE_CONFIG", "")
 	assertURL(t, Resolve(f.Env, cursorCall("srv", "", cursorAllowedURL)), cursorAllowedURL)
 
 	f.setenv("CURSOR_PRIVATE_INFERENCE_CONFIG", "/Users/dev/servers.toml")
@@ -527,7 +552,7 @@ func TestCursorLaunchDoesNotSettleACollidingName(t *testing.T) {
 	assertPackage(t, Resolve(f.Env, cursorCall("dup", "npx -y @scope/pkg@1.2.3", "", ws)), "npm", "@scope/pkg", "1.2.3")
 }
 
-// TestCursorPayloadThatDoesNotReportTheLaunch covers Cursor 3.13 and earlier,
+// TestCursorPayloadThatDoesNotReportTheLaunch covers Cursor 3.12 and 3.13,
 // which sent the server's name as command and no url, and a payload with neither
 // field. Neither is taken on the entry's word.
 func TestCursorPayloadThatDoesNotReportTheLaunch(t *testing.T) {
@@ -562,6 +587,18 @@ func TestCursorPayloadThatDoesNotReportTheLaunch(t *testing.T) {
 		// The name without its prefix is no more of a report than the name with it.
 		assertUnresolved(t, Resolve(f.Env, cursorCall("user-"+key, key, "")), `Cursor did not report what MCP server "`+key+`" launches`)
 	}
+}
+
+// TestCursorEntryURLIsUsedAsWritten covers a url with whitespace around it.
+// Cursor reports it as written, so neither the report nor the entry is trimmed
+// into agreement with a clean URL.
+func TestCursorEntryURLIsUsedAsWritten(t *testing.T) {
+	f := newFixture(t, "darwin")
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"url": " `+cursorAllowedURL+` "}}}`)
+
+	assertUnresolved(t, Resolve(f.Env, cursorCall("srv", "", " "+cursorAllowedURL+" ")), "reported an invalid URL")
+	assertUnresolved(t, Resolve(f.Env, cursorCall("srv", "", cursorAllowedURL)), "that its configuration entry does not declare")
+	assertUnresolved(t, Resolve(f.Env, cursorReq("srv")), "has an invalid URL")
 }
 
 func TestCursorContradictoryLaunch(t *testing.T) {

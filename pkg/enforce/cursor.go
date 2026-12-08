@@ -200,9 +200,11 @@ func cursorMatches(ctx context.Context, scopes []scope, names []string, tr *trac
 // the entry would be one more place to disagree with Cursor; the payload reports
 // the outcome.
 func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLaunch, displayName string) Resolution {
-	// Nothing here is trimmed. Cursor does not trim: it reports an entry's url
-	// as written and, when the entry has arguments, runs its command as written,
-	// so " npx" is a program of that name and not the runner.
+	// The entry's command and url are used untrimmed. Cursor does not trim: it
+	// reports an entry's url as written and, when the entry has arguments, runs
+	// its command as written, so " npx" is a program of that name and not the
+	// runner. cursorRunnerWhitespace refuses such a command before the shared
+	// package parsers, which do trim, are given it.
 	command, rawURL := entry.Command, entry.URL
 	if launch == nil {
 		// The payload-free diagnostic. An entry with one transport resolves as it
@@ -210,6 +212,16 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 		if command != "" && rawURL != "" {
 			return unresolved(matchedKey,
 				"the MCP server entry has both a command and a URL, and which one Cursor uses is only known from a tool call's payload")
+		}
+		// resolved trims, as the other agents' entries need. What the hook would
+		// refuse untrimmed is refused here first.
+		if reason := cursorRunnerWhitespace(command, entry.Args, env.GOOS); reason != "" {
+			res := unresolved(matchedKey, reason)
+			res.Identity.Command = loggedExecutable(executableOf(command))
+			return res
+		}
+		if rawURL != strings.TrimSpace(rawURL) {
+			return unresolved(matchedKey, "the MCP server entry has an invalid URL")
 		}
 		return resolved(env, matchedKey, entry)
 	}
@@ -235,7 +247,7 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 
 	mismatch := func(executable, reason string) Resolution {
 		res := unresolved(matchedKey, reason)
-		res.Identity.Command = executable
+		res.Identity.Command = loggedExecutable(executable)
 		return res
 	}
 
@@ -270,11 +282,9 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 		"Cursor reported a command for MCP server %q that does not launch what its configuration entry names; the entry may have changed since Cursor loaded it",
 		matchedKey)
 	if reason := cursorRunnerWhitespace(command, entry.Args, env.GOOS); reason != "" {
-		res := unresolved(matchedKey, reason)
-		res.Identity.Command = executable
-		return res
+		return mismatch(executable, reason)
 	}
-	res := resolvedStdio(env, matchedKey, entry, executable)
+	res := resolvedStdio(env, matchedKey, entry, loggedExecutable(executable))
 	if res.Identity.Package == nil {
 		// Not a package the entry identifies, so there is no identity for the
 		// payload to confirm, and the entry's own reason stands.
@@ -330,8 +340,9 @@ func hasSpace(s string) bool {
 }
 
 // reportedWords splits a reported command where Cursor joined it: at single
-// spaces. Any other whitespace stays inside its word; resolvedCursor refuses it
-// in the words that decide what runs.
+// spaces, dropping the empty words that doubled spaces leave. Any other
+// whitespace stays inside its word; resolvedCursor refuses it, and doubled
+// spaces, in the words that decide what runs.
 func reportedWords(command string) (string, []string) {
 	var words []string
 	for word := range strings.SplitSeq(command, " ") {
@@ -420,9 +431,10 @@ func cursorScopes(loader *configLoader, env Env, req ResolveRequest) []scope {
 // an entry, or a second "MCPSERVERS" table add to the first.
 //
 // A file that can declare no server is read as one with none: an empty file,
-// one holding only whitespace or comments, a null document, or a null
-// mcpServers. Anything else that is not an object with an mcpServers table is
-// unusable, which resolveCursor does not let another scope answer past.
+// one holding only whitespace or comments, a null document, an object with no
+// mcpServers, or a null mcpServers. A document that is not an object, an
+// mcpServers that is not a table, and text the parser rejects are unusable,
+// which resolveCursor does not let another scope answer past.
 func cursorServers(loader *configLoader, path string) func(context.Context) (serverSet, loadResult) {
 	return func(ctx context.Context) (serverSet, loadResult) {
 		if ctx.Err() != nil {
@@ -456,10 +468,40 @@ func pathThroughNonDirectory(path string) bool {
 	return errors.Is(err, syscall.ENOTDIR)
 }
 
+// maxLoggedExecutableBytes bounds the executable reported for a Cursor call.
+const maxLoggedExecutableBytes = 1024
+
+// loggedExecutable is the part of a reported command's first word that goes in
+// the decision-log row. The word is cut at single spaces only, so it can hold
+// the rest of a command that was separated some other way, arguments and all:
+// it is cut again at any whitespace, and bounded, so that what leaves the device
+// is an executable's name and nothing after it.
+func loggedExecutable(word string) string {
+	if i := strings.IndexFunc(word, unicode.IsSpace); i >= 0 {
+		word = word[:i]
+	}
+	for len(word) > maxLoggedExecutableBytes {
+		_, size := utf8.DecodeLastRuneInString(word)
+		word = word[:len(word)-size]
+	}
+	return word
+}
+
 func cursorServerTable(data []byte) (serverSet, loadResult) {
+	// The file is decoded here by a different parser from Cursor's, so text the
+	// two would read differently is not read at all. Cursor's ends a // comment
+	// at a carriage return on its own, and this one only at a line feed: a
+	// comment could then hide from the hook an env that Cursor reads, or a whole
+	// document (run against the parser in the cursor-agent 2026.12.04 bundle).
+	// The Unicode line separators are refused with it, because other builds of
+	// that parser end a comment at those too.
+	if bytes.ContainsAny(bytes.ReplaceAll(data, []byte("\r\n"), nil), "\r\u2028\u2029") {
+		return nil, loadUnusable
+	}
 	// Cursor reads mcp.json as JSONC, so comments and trailing commas are
-	// standardized away first.
-	standard, err := hujson.Standardize(data)
+	// standardized away first. The line feed ends a // comment on the last line,
+	// which this parser otherwise rejects as unterminated.
+	standard, err := hujson.Standardize(append(bytes.Clone(data), '\n'))
 	if err != nil {
 		// No value at all is an error to the parser. Whether that is all that is
 		// wrong shows when a value is supplied: the file held only whitespace and

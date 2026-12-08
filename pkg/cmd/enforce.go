@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -277,7 +278,12 @@ func (r *EnforceResolve) Run(cmd *cobra.Command, _ []string) error {
 		// Cursor sends no usable cwd, so its resolver reads workspace roots. The
 		// directory being diagnosed stands in for the workspace root a live call
 		// would carry.
-		req.WorkspaceRoots = []string{cwd}
+		// Cursor reports absolute roots, and the resolver refuses any other.
+		root, err := filepath.Abs(cwd)
+		if err != nil {
+			return err
+		}
+		req.WorkspaceRoots = []string{root}
 		if r.Command != "" || r.URL != "" {
 			req.CursorLaunch = &enforce.CursorLaunch{Command: r.Command, URL: r.URL}
 		}

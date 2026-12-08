@@ -299,3 +299,16 @@ func TestCodexExactBuiltinKeyWinsOverAFoldedOne(t *testing.T) {
 		t.Fatalf("got %+v, want ServerName node_repl with no identity", res)
 	}
 }
+
+// TestCodexPathThroughAFileIsNotAbsent pins the shared loader: a configuration
+// path that runs through a regular file is present and unreadable. Only Cursor's
+// reader treats it as absent.
+func TestCodexPathThroughAFileIsNotAbsent(t *testing.T) {
+	f := newFixture(t, "darwin")
+	f.write(f.homePath(".codex"), "not a directory")
+
+	res := Resolve(f.Env, ResolveRequest{Agent: localagent.Codex, ServerName: "linear"})
+	if len(res.Trace) == 0 || !res.Trace[0].Exists || res.Trace[0].Note != "unreadable or malformed" {
+		t.Fatalf("trace = %+v, want the path reported as present and unreadable", res.Trace)
+	}
+}

@@ -44,8 +44,8 @@ type cursorPreToolPayload struct {
 // It also says what Cursor launched for that server: command for a stdio server,
 // the configured command and arguments joined by single spaces, and url (repeated
 // as mcp_server_url) for a remote one, both after Cursor's own ${env:…}
-// interpolation. Cursor 3.33 and cursor-agent 2026.12 send them; Cursor 3.13 and
-// earlier sent the server's name as command and no url. The resolver checks them
+// interpolation. Cursor 3.33 and cursor-agent 2026.12 send them; Cursor 3.12 and
+// 3.13 sent the server's name as command and no url. The resolver checks them
 // against the configuration entry (see resolveCursor). There is no usable cwd, so
 // WorkspaceRoots is the project context.
 type cursorMCPPayload struct {

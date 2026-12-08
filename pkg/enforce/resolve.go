@@ -148,15 +148,15 @@ func ResolveContext(ctx context.Context, env Env, req ResolveRequest) Resolution
 }
 
 func resolve(ctx context.Context, loader *configLoader, env Env, req ResolveRequest, tr *tracer) Resolution {
-	if err := ctx.Err(); err != nil {
-		return unresolved(strings.TrimSpace(req.ServerName), "MCP server resolution was cancelled")
-	}
 	serverName := strings.TrimSpace(req.ServerName)
 	if req.Agent == localagent.ClaudeCode || req.Agent == localagent.Cursor {
 		// Claude Code's mcp_server.name and Cursor's mcp_server_name are the
 		// configuration key exactly as written, whitespace included; see
 		// classifyClaudeCodePreTool and resolveCursor.
 		serverName = req.ServerName
+	}
+	if err := ctx.Err(); err != nil {
+		return unresolved(serverName, "MCP server resolution was cancelled")
 	}
 	if serverName == "" {
 		return unresolved("", "the tool call did not name an MCP server")
