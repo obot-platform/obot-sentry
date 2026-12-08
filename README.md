@@ -61,7 +61,7 @@ The MDM settings are read from `HKLM\SOFTWARE\Obot\obot-sentry` on Windows. On m
 |---|---|---|---|
 | Claude Code | `/Library/Application Support/ClaudeCode/managed-settings.json` | `C:\Program Files\ClaudeCode\managed-settings.json` | `PreToolUse` |
 | Codex | `/etc/codex/requirements.toml` | `%ProgramData%\OpenAI\Codex\requirements.toml` | `PreToolUse` |
-| Cursor | `/Library/Application Support/Cursor/hooks.json` | `%ProgramData%\Cursor\hooks.json` | `beforeMCPExecution`, `preToolUse` |
+| Cursor | `/Library/Application Support/Cursor/hooks.json` | `C:\ProgramData\Cursor\hooks.json` | `beforeMCPExecution`, `preToolUse` |
 | Kiro | `~/.kiro/hooks/obot-sentry.json` | `%USERPROFILE%\.kiro\hooks\obot-sentry.json` | `PreToolUse` |
 
 VS Code is not supported for enforcement.
@@ -123,7 +123,7 @@ Obot Sentry writes to these files:
 | Codex | `/etc/codex/requirements.toml` | `%ProgramData%\OpenAI\Codex\requirements.toml` |
 | VS Code Copilot hook | `~/.copilot/hooks/obot-sentry.json` | `%USERPROFILE%\.copilot\hooks\obot-sentry.json` |
 | VS Code settings | `~/Library/Application Support/Code/User/settings.json` | `%APPDATA%\Code\User\settings.json` |
-| Cursor | `/Library/Application Support/Cursor/hooks.json` | `%ProgramData%\Cursor\hooks.json` |
+| Cursor | `/Library/Application Support/Cursor/hooks.json` | `C:\ProgramData\Cursor\hooks.json` |
 | Kiro | `~/.kiro/hooks/obot-sentry.json` | `%USERPROFILE%\.kiro\hooks\obot-sentry.json` |
 
 `hook-uninstall` does not delete files. It also leaves four settings that carry no marker, because their earlier values cannot be recovered: Codex's `[features]` pins, VS Code's `chat.hookFilesLocations` values, Claude Code's `disableSideloadFlags`, and the `skills-dir` entry in Claude Code's `blockedMarketplaces`. Remove them by hand if you no longer want them.

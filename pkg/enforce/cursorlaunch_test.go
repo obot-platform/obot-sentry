@@ -296,6 +296,17 @@ func TestCursorRunnerWordsAreExact(t *testing.T) {
 		}
 	}
 
+	// Cursor reports a command after expanding its ${…} references, so its first
+	// word may be a variable's value. The entry's own text is what is logged.
+	res := resolve(t, `{"command": "${env:SECRET_BIN}", "args": ["x"]}`, "sk-live-secret-value x")
+	if !res.Unresolved || res.Identity.Command != "${env:SECRET_BIN}" || strings.Contains(string(mustJSON(res)), "sk-live-secret-value") {
+		t.Errorf("Identity.Command = %q (%s), want the entry's unexpanded text", res.Identity.Command, res.Reason)
+	}
+	res = resolve(t, `{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}`, "sk-live-secret-value x")
+	if res.Identity.Command != "sk-live-secret-value" {
+		t.Errorf("Identity.Command = %q, want what Cursor ran when the entry has no reference to expand", res.Identity.Command)
+	}
+
 	// A report that is only whitespace reports nothing.
 	assertUnresolved(t, resolve(t, clean, " \t"), "Cursor did not report what the MCP server launches")
 }

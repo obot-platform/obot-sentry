@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/obot-platform/obot/apiclient/types"
 )
@@ -29,6 +30,75 @@ var commonConfiguredPackageEnv = map[string]struct{}{
 	"APPDATA":               {},
 	"LOCALAPPDATA":          {},
 	"XDG_CONFIG_HOME":       {},
+	// A second place uv reads uv.toml from, which can name another index. Run
+	// with uvx 0.13: a uv.toml under it sent the package request to that index.
+	"XDG_CONFIG_DIRS": {},
+	"LD_AUDIT":        {}, // loads a library into the runner, as LD_PRELOAD does
+	// bash reads these before a script's first line, and exported functions
+	// replace the commands it runs. npx and uvx are shell scripts when a version
+	// manager's shim stands in for them.
+	"BASH_ENV":  {},
+	"SHELLOPTS": {},
+	"BASHOPTS":  {},
+	"PS4":       {},
+	"N_PREFIX":  {}, // where the n version manager finds node
+	// Certificate authorities the runner trusts for the registry. With one of
+	// these and a proxy, another server can answer as the registry.
+	"SSL_CERT_FILE":      {},
+	"SSL_CERT_DIR":       {},
+	"REQUESTS_CA_BUNDLE": {},
+	"CURL_CA_BUNDLE":     {},
+	// Not a variable. An agent written in JavaScript that copies its
+	// configured env by assignment makes the value the prototype of the
+	// environment it passes on, and every name in it a variable. Names are
+	// upper-cased before they are looked up here.
+	"__PROTO__": {},
+}
+
+// commonConfiguredPackageEnvPrefixes are families of variables, refused whole
+// in a configured entry: the dynamic loader's on macOS, exported bash
+// functions, and the settings of version managers whose shims stand in for npx
+// and uvx and choose the program that really runs.
+var commonConfiguredPackageEnvPrefixes = []string{
+	"DYLD_", "BASH_FUNC_", "ASDF_", "MISE_", "VOLTA_", "NVM_", "NODENV_", "PYENV_",
+}
+
+// npxConfiguredPackageEnv are refused in a configured npx entry only. Like
+// NODE_OPTIONS they change what node loads or whom it trusts, but a developer's
+// own shell sets them for ordinary reasons, so an inherited one is left alone.
+var npxConfiguredPackageEnv = map[string]struct{}{
+	"NODE_EXTRA_CA_CERTS":       {}, // adds certificate authorities node trusts
+	"NODE_COMPILE_CACHE":        {}, // a directory of compiled code node loads in place of source
+	"NODE_REPL_EXTERNAL_MODULE": {},
+}
+
+// uvxConfiguredPythonEnv are the PYTHON… variables a configured uvx entry may
+// set: ones that change how the interpreter reports or buffers, not what it
+// loads. Every other PYTHON… name is refused, because the interpreter keeps
+// adding ones that name code or places to load it from. Run with uvx 0.13:
+// PYTHONPYCACHEPREFIX reached the tool's interpreter, which then reads compiled
+// modules from that directory.
+var uvxConfiguredPythonEnv = map[string]struct{}{
+	"PYTHONUNBUFFERED":        {},
+	"PYTHONIOENCODING":        {},
+	"PYTHONUTF8":              {},
+	"PYTHONDONTWRITEBYTECODE": {},
+	"PYTHONHASHSEED":          {},
+	"PYTHONFAULTHANDLER":      {},
+	"PYTHONTRACEMALLOC":       {},
+	"PYTHONDEVMODE":           {},
+	"PYTHONNOUSERSITE":        {},
+	"PYTHONOPTIMIZE":          {},
+	"PYTHONWARNINGS":          {},
+	"PYTHONASYNCIODEBUG":      {},
+	"PYTHONMALLOC":            {},
+	"PYTHONCOERCECLOCALE":     {},
+	"PYTHONINTMAXSTRDIGITS":   {},
+	"PYTHONSAFEPATH":          {},
+	"PYTHON_COLORS":           {},
+	"PYTHON_CPU_COUNT":        {},
+	"PYTHON_GIL":              {},
+	"PYTHON_JIT":              {},
 }
 
 var commonInheritedPackageEnv = map[string]struct{}{
@@ -105,7 +175,7 @@ func unsafeConfiguredPackageEnv(run runner, env map[string]string) (string, bool
 func malformedPackageEnvName(env map[string]string) (string, bool) {
 	for _, name := range slices.Sorted(maps.Keys(env)) {
 		if i := strings.IndexAny(name, "=\x00"); i >= 0 {
-			return name[:i], true
+			return shownText(name[:i]), true
 		}
 	}
 	return "", false
@@ -138,6 +208,11 @@ func packageEnvAffectsIdentity(run runner, name string, configured bool) bool {
 		if _, ok := commonConfiguredPackageEnv[name]; ok {
 			return true
 		}
+		for _, prefix := range commonConfiguredPackageEnvPrefixes {
+			if strings.HasPrefix(name, prefix) {
+				return true
+			}
+		}
 	} else if _, ok := commonInheritedPackageEnv[name]; ok {
 		return true
 	}
@@ -148,6 +223,9 @@ func packageEnvAffectsIdentity(run runner, name string, configured bool) bool {
 			return true
 		}
 		if configured {
+			if _, ok := npxConfiguredPackageEnv[name]; ok {
+				return true
+			}
 			return strings.HasPrefix(name, "NPM_CONFIG_") || strings.HasPrefix(name, "COREPACK_")
 		}
 		_, ok := npxInheritedConfigEnv[name]
@@ -157,6 +235,16 @@ func packageEnvAffectsIdentity(run runner, name string, configured bool) bool {
 			return true
 		}
 		if configured {
+			if strings.HasPrefix(name, "PYTHON") {
+				_, allowed := uvxConfiguredPythonEnv[name]
+				return !allowed
+			}
+			// uv keeps its cache, its tools and its managed interpreters under the
+			// XDG directories, and reads configuration from them: the same things
+			// the UV_ variables that name those places are refused for.
+			if strings.HasPrefix(name, "XDG_") {
+				return true
+			}
 			return strings.HasPrefix(name, "UV_")
 		}
 		_, ok := uvxInheritedConfigEnv[name]
@@ -179,7 +267,7 @@ func parseRunner(command string, goos string) (runner, error) {
 		return 0, fmt.Errorf("the MCP server entry has no command")
 	}
 	if strings.ContainsAny(command, `/\`) {
-		return 0, fmt.Errorf("stdio command %q is a path, not a bare package runner", command)
+		return 0, fmt.Errorf("stdio command %q is a path, not a bare package runner", shownText(command))
 	}
 
 	name := command
@@ -203,7 +291,7 @@ func parseRunner(command string, goos string) (runner, error) {
 	case "uvx":
 		return runnerUVX, nil
 	default:
-		return 0, fmt.Errorf("stdio command %q is not a supported package runner", command)
+		return 0, fmt.Errorf("stdio command %q is not a supported package runner", shownText(command))
 	}
 }
 
@@ -295,7 +383,7 @@ func checkFlagCommand(run runner, command string, pkg *types.AllowlistServerPack
 	}
 	if !matches {
 		return fmt.Errorf("%s %s runs command %q, which is not the package's own name, so the package does not identify the code that runs",
-			runnerName(run), flag, command)
+			runnerName(run), flag, shownText(command))
 	}
 	return nil
 }
@@ -504,7 +592,7 @@ func uvxSpec(args []string) (packageInvocation, error) {
 // interpreter runs before the package does.
 func validPythonRequest(flag, value string) error {
 	if value == "" || strings.HasPrefix(value, ".") || !onlyChars(value, "@.+-_!*,<>=~") {
-		return fmt.Errorf("uvx flag %s value %q is not a Python version request, so the interpreter that runs the package cannot be identified", flag, value)
+		return fmt.Errorf("uvx flag %s value %q is not a Python version request, so the interpreter that runs the package cannot be identified", flag, shownText(value))
 	}
 	return nil
 }
@@ -551,11 +639,11 @@ func checkRegistrySpec(spec string) error {
 		return fmt.Errorf("the MCP server's package spec is empty")
 	}
 	if strings.Contains(spec, "://") {
-		return fmt.Errorf("package spec %q is a URL, not a registry package", spec)
+		return fmt.Errorf("package spec %q is a URL, not a registry package", shownText(spec))
 	}
 	for _, prefix := range rejectedSpecPrefixes {
 		if strings.HasPrefix(spec, prefix) {
-			return fmt.Errorf("package spec %q is not a registry package", spec)
+			return fmt.Errorf("package spec %q is not a registry package", shownText(spec))
 		}
 	}
 	return nil
@@ -578,7 +666,7 @@ func npmPackage(spec string) (*types.AllowlistServerPackage, error) {
 	}
 	// A slash outside a scope is npm's user/repo GitHub shorthand.
 	if strings.Contains(spec, "/") && !strings.HasPrefix(spec, "@") {
-		return nil, fmt.Errorf("package spec %q is a GitHub shorthand, not a registry package", spec)
+		return nil, fmt.Errorf("package spec %q is a GitHub shorthand, not a registry package", shownText(spec))
 	}
 
 	name, version := spec, ""
@@ -588,7 +676,7 @@ func npmPackage(spec string) (*types.AllowlistServerPackage, error) {
 	if strings.HasPrefix(spec, "@") {
 		slash := strings.Index(spec, "/")
 		if slash < 0 {
-			return nil, fmt.Errorf("package spec %q is a scope with no package name", spec)
+			return nil, fmt.Errorf("package spec %q is a scope with no package name", shownText(spec))
 		}
 		searchFrom = slash + 1
 	}
@@ -602,7 +690,7 @@ func npmPackage(spec string) (*types.AllowlistServerPackage, error) {
 		return nil, err
 	}
 	if !onlyChars(version, npmVersionPunct) {
-		return nil, fmt.Errorf("package spec %q has version %q, which is not a version, range or dist-tag, so it may name other code than the package", spec, version)
+		return nil, fmt.Errorf("package spec %q has version %q, which is not a version, range or dist-tag, so it may name other code than the package", shownText(spec), shownText(version))
 	}
 	return &types.AllowlistServerPackage{
 		Source:  types.AllowlistServerPackageSourceNPM,
@@ -667,7 +755,7 @@ func pypiPackage(spec string) (*types.AllowlistServerPackage, error) {
 		return nil, err
 	}
 	if !onlyChars(version, pypiVersionPunct) {
-		return nil, fmt.Errorf("package spec %q has version %q, which is not a version or version specifier, so it may name other code than the package", spec, version)
+		return nil, fmt.Errorf("package spec %q has version %q, which is not a version or version specifier, so it may name other code than the package", shownText(spec), shownText(version))
 	}
 	return &types.AllowlistServerPackage{
 		Source:  types.AllowlistServerPackageSourcePyPI,
@@ -715,15 +803,15 @@ func validNPMName(name string) error {
 	body := name
 	if scope, rest, ok := strings.Cut(name, "/"); ok {
 		if !strings.HasPrefix(scope, "@") || len(scope) < 2 || rest == "" {
-			return fmt.Errorf("package name %q is not a valid npm name", name)
+			return fmt.Errorf("package name %q is not a valid npm name", shownText(name))
 		}
 		if err := validNPMNameChars(scope[1:]); err != nil {
-			return fmt.Errorf("package name %q is not a valid npm name", name)
+			return fmt.Errorf("package name %q is not a valid npm name", shownText(name))
 		}
 		body = rest
 	}
 	if err := validNPMNameChars(body); err != nil {
-		return fmt.Errorf("package name %q is not a valid npm name", name)
+		return fmt.Errorf("package name %q is not a valid npm name", shownText(name))
 	}
 	return nil
 }
@@ -752,8 +840,40 @@ func validPyPIName(name string) error {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '-', r == '_':
 		default:
-			return fmt.Errorf("package name %q is not a valid PyPI name", name)
+			return fmt.Errorf("package name %q is not a valid PyPI name", shownText(name))
 		}
 	}
 	return nil
+}
+
+// maxShownTextRunes bounds a piece of configuration quoted in a reason.
+const maxShownTextRunes = 128
+
+// shownText prepares a piece of an MCP entry for quoting in a reason, which is
+// sent to Obot. It is there to say which entry or which spec was refused, so
+// it keeps the first word, drops what a URL carries after its path and the
+// credentials before its host, and is bounded. A command line, a token in a
+// git URL or a megabyte of name tells an administrator nothing more.
+func shownText(s string) string {
+	if i := strings.IndexFunc(s, unicode.IsSpace); i >= 0 {
+		s = s[:i]
+	}
+	if scheme := strings.Index(s, "://"); scheme >= 0 {
+		rest := s[scheme+3:]
+		if end := strings.IndexAny(rest, "?#"); end >= 0 {
+			rest = rest[:end]
+		}
+		host := rest
+		if slash := strings.Index(rest, "/"); slash >= 0 {
+			host = rest[:slash]
+		}
+		if at := strings.LastIndex(host, "@"); at >= 0 {
+			rest = "…@" + rest[at+1:]
+		}
+		s = s[:scheme+3] + rest
+	}
+	if runes := []rune(s); len(runes) > maxShownTextRunes {
+		s = string(runes[:maxShownTextRunes]) + "…"
+	}
+	return s
 }

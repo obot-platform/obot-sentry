@@ -241,14 +241,14 @@ func resolvedStdio(env Env, matchedKey string, entry mcpEntry, executable string
 	}
 	if name, ok := unsafeConfiguredPackageEnv(run, entry.Environment); ok {
 		return fail(fmt.Sprintf(
-			"stdio package runner environment variable %q can change which code executes", name))
+			"stdio package runner environment variable %q can change which code executes", shownText(name)))
 	}
 	if entry.runnerUnverifiable != "" {
 		return fail(entry.runnerUnverifiable)
 	}
 	if name, ok := unsafeInheritedPackageEnv(run, env.environ()); ok {
 		return fail(fmt.Sprintf(
-			"inherited environment variable %q can change which code the stdio package runner executes", name))
+			"inherited environment variable %q can change which code the stdio package runner executes", shownText(name)))
 	}
 	return Resolution{
 		ServerName: matchedKey,

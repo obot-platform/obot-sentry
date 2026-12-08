@@ -127,8 +127,14 @@ func resolveCursor(ctx context.Context, loader *configLoader, env Env, req Resol
 		// and its size limit is not known. Whatever that file declares under this
 		// name would be a second server of the name, which is the one case the
 		// payload cannot be trusted in, so the other scopes do not answer for it.
+		// The reason says what is wrong with it. The usual cause is an edit left
+		// half done, but some are characters no editor shows.
+		why := ""
+		if detail := loader.cursorUnreadable[unreadable]; detail != "" {
+			why = " (" + detail + ")"
+		}
 		return unresolved(displayName, fmt.Sprintf(
-			"the Cursor MCP configuration at %s could not be read, so the hook cannot tell whether it declares MCP server %q", unreadable, displayName))
+			"the Cursor MCP configuration at %s could not be read%s, so the hook cannot tell whether it declares MCP server %q", unreadable, why, displayName))
 	}
 	if len(peers) == 0 {
 		// The display name is reported even on a miss: it is the only thing naming the
@@ -256,9 +262,19 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 		return res
 	}
 
+	// What the row says ran is the first word Cursor reported, unless the
+	// entry's command has a ${…} reference. Cursor reports a command after
+	// expanding those, so its first word could then be the value of a variable,
+	// and the entry's own text is reported in its place.
+	ranAs := func(reported string) string {
+		if strings.Contains(command, "${") {
+			return loggedExecutable(executableOf(command))
+		}
+		return loggedExecutable(reported)
+	}
 	mismatch := func(executable, reason string) Resolution {
 		res := unresolved(matchedKey, reason)
-		res.Identity.Command = loggedExecutable(executable)
+		res.Identity.Command = ranAs(executable)
 		return res
 	}
 
@@ -295,7 +311,7 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 	if reason := cursorRunnerWhitespace(command, entry.Args, env.GOOS); reason != "" {
 		return mismatch(executable, reason)
 	}
-	res := resolvedStdio(env, matchedKey, entry, loggedExecutable(executable))
+	res := resolvedStdio(env, matchedKey, entry, ranAs(executable))
 	if res.Identity.Package == nil {
 		// Not a package the entry identifies, so there is no identity for the
 		// payload to confirm, and the entry's own reason stands.
@@ -454,7 +470,7 @@ func cursorServers(loader *configLoader, path string) func(context.Context) (ser
 		if cached, ok := loader.jsonServerSets[path]; ok {
 			return cached.set, cached.res
 		}
-		data, res := loader.readConfig(ctx, path)
+		data, res := loader.readConfigLimit(ctx, path, cursorMCPConfigMaxBytes)
 		if ctx.Err() != nil {
 			return nil, loadUnusable
 		}
@@ -463,17 +479,33 @@ func cursorServers(loader *configLoader, path string) func(context.Context) (ser
 			// so it is absent rather than present and unreadable.
 			res = loadAbsent
 		}
-		var set serverSet
-		if res == loadOK {
-			set, res = cursorServerTable(data)
+		var (
+			set serverSet
+			why string
+		)
+		switch res {
+		case loadOK:
+			set, res, why = cursorServerTable(data)
+		case loadUnusable:
+			why = fmt.Sprintf("it could not be opened, is not a file, or is larger than %d bytes", cursorMCPConfigMaxBytes)
+		}
+		if why != "" {
+			loader.cursorUnreadable[path] = why
 		}
 		loader.jsonServerSets[path] = cachedServerSet{set: set, res: res}
 		return set, res
 	}
 }
 
-// lineCommentEndsEarly reports whether a // comment holds a carriage return on
-// its own.
+// cursorMCPConfigMaxBytes is the largest Cursor mcp.json the hook reads. A
+// real one is a few kilobytes. The limit is far below maxConfigBytes because
+// the JSONC parser's memory grows with the file by a large factor (a 0.9 MB
+// file of empty arrays took 174 MiB), and a file the hook cannot afford to
+// parse must be one it refuses, not one that ends it.
+const cursorMCPConfigMaxBytes = 1 << 20
+
+// lineCommentEndsEarly finds a // comment that holds a carriage return on its
+// own, and returns the offset of that carriage return, or -1.
 //
 // Cursor's parser ends a // comment at a lone carriage return, and the hook's
 // only at a line feed, so a comment could hide from the hook an env that Cursor
@@ -492,7 +524,7 @@ func cursorServers(loader *configLoader, path string) func(context.Context) (ser
 // builds, and the IDE's was not run. There a separator ends a comment and also
 // a string, so one inside a string value could expose the rest of the value as
 // fields the hook read as text.
-func lineCommentEndsEarly(data []byte) bool {
+func lineCommentEndsEarly(data []byte) int {
 	const (
 		code = iota
 		str
@@ -538,13 +570,13 @@ func lineCommentEndsEarly(data []byte) bool {
 					i++
 				}
 				if i+1 >= len(data) || data[i+1] != '\n' {
-					return true
+					return i
 				}
 				state, i = code, i+1
 			}
 		}
 	}
-	return false
+	return -1
 }
 
 // hasProtoKey reports whether any object in a JSON document has a member named
@@ -635,11 +667,17 @@ func loggedExecutable(word string) string {
 	return word
 }
 
-func cursorServerTable(data []byte) (serverSet, loadResult) {
+func cursorServerTable(data []byte) (set serverSet, res loadResult, why string) {
+	// lineOf turns an offset into the line an editor would show it on.
+	lineOf := func(offset int) int { return 1 + bytes.Count(data[:offset], []byte("\n")) }
+
 	// The file is decoded here by a different parser from Cursor's, so text the
 	// two would read differently is not read at all.
-	if lineCommentEndsEarly(data) || bytes.ContainsAny(data, "\u2028\u2029") {
-		return nil, loadUnusable
+	if at := lineCommentEndsEarly(data); at >= 0 {
+		return nil, loadUnusable, fmt.Sprintf("the // comment on line %d holds a carriage return that no line feed follows", lineOf(at))
+	}
+	if at := bytes.IndexAny(data, "\u2028\u2029"); at >= 0 {
+		return nil, loadUnusable, fmt.Sprintf("line %d holds a Unicode line or paragraph separator, U+2028 or U+2029, which is invisible in most editors", lineOf(at))
 	}
 	// Cursor reads mcp.json as JSONC, so comments and trailing commas are
 	// standardized away first. The line feed ends a // comment on the last line,
@@ -649,34 +687,49 @@ func cursorServerTable(data []byte) (serverSet, loadResult) {
 		// No value at all is an error to the parser. Whether that is all that is
 		// wrong shows when a value is supplied: the file held only whitespace and
 		// comments if it then parses to that value alone.
-		padded, err := standardizeJSONC(append(bytes.Clone(data), "\nnull"...))
-		if err != nil || !jsonNull(padded) {
-			return nil, loadUnusable
+		padded, padErr := standardizeJSONC(append(bytes.Clone(data), "\nnull"...))
+		if padErr != nil || !jsonNull(padded) {
+			if errors.Is(err, errJSONCTooDeep) {
+				return nil, loadUnusable, fmt.Sprintf("it is nested more than %d levels deep", maxJSONCDepth)
+			}
+			// The parser's own message gives a line and a column, and quotes at
+			// most the one character it stopped at.
+			return nil, loadUnusable, "it is not JSON, with or without comments: " + shownParseError(err)
 		}
-		return serverSet{}, loadOK
+		return serverSet{}, loadOK, ""
 	}
 	if hasProtoKey(standard) {
-		return nil, loadUnusable
+		return nil, loadUnusable, "it has a key named __proto__, or is nested too deeply to search for one"
 	}
 	if jsonNull(standard) {
-		return serverSet{}, loadOK
+		return serverSet{}, loadOK, ""
 	}
 	members, ok := exactObject(standard)
 	if !ok {
-		return nil, loadUnusable
+		return nil, loadUnusable, "it is not a JSON object"
 	}
 	if jsonNull(members[mcpServersKey]) {
-		return serverSet{}, loadOK
+		return serverSet{}, loadOK, ""
 	}
 	table, ok := objectMember(members, mcpServersKey)
 	if !ok {
-		return nil, loadUnusable
+		return nil, loadUnusable, "its mcpServers is not an object"
 	}
-	set := make(serverSet, len(table))
+	set = make(serverSet, len(table))
 	for name, entry := range table {
 		set[name] = cursorServerEntry(entry)
 	}
-	return set, loadOK
+	return set, loadOK, ""
+}
+
+// shownParseError is a JSONC parse error as it may be quoted in a reason: the
+// parser's position and complaint, bounded, and nothing else of the file.
+func shownParseError(err error) string {
+	msg := strings.TrimPrefix(err.Error(), "hujson: ")
+	if runes := []rune(msg); len(runes) > maxShownTextRunes {
+		msg = string(runes[:maxShownTextRunes]) + "…"
+	}
+	return msg
 }
 
 // cursorServerEntry decodes one mcp.json entry by exact key. Like decodeServers

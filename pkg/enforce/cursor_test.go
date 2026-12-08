@@ -614,3 +614,38 @@ func TestSharedJSONCLoaderLimitsNesting(t *testing.T) {
 		t.Errorf("loadJSON = %v, want an unusable file", res)
 	}
 }
+
+// TestCursorUnreadableReasonSaysWhy covers the part of the reason that says
+// what is wrong with a file. Several of the causes are characters no editor
+// shows, in a file that Cursor itself loads without complaint.
+func TestCursorUnreadableReasonSaysWhy(t *testing.T) {
+	const good = `{"mcpServers":{}}`
+	for name, tc := range map[string]struct{ content, why string }{
+		"separator":              {"{\n \"note\": \"a\u2028b\",\n \"mcpServers\": {}}", "(line 2 holds a Unicode line or paragraph separator, U+2028 or U+2029, which is invisible in most editors)"},
+		"carriage return":        {"{\n\n // x\r \"mcpServers\": {}}\n", "(the // comment on line 3 holds a carriage return that no line feed follows)"},
+		"__proto__":              {`{"__proto__": {}, "mcpServers": {}}`, "(it has a key named __proto__"},
+		"too deep":               {strings.Repeat("[", maxJSONCDepth+1), "(it is nested more than 10000 levels deep)"},
+		"syntax":                 {"{\n \"mcpServers\": {,}\n}", "(it is not JSON, with or without comments: line 2, column 17"},
+		"not an object":          {`["mcpServers"]`, "(it is not a JSON object)"},
+		"mcpServers not a table": {`{"mcpServers": 1}`, "(its mcpServers is not an object)"},
+		"too large":              {good + strings.Repeat(" ", cursorMCPConfigMaxBytes), "(it could not be opened, is not a file, or is larger than 1048576 bytes)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "darwin")
+			path := f.write(f.homePath(".cursor", "mcp.json"), tc.content)
+			res := Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", ""))
+			assertUnresolved(t, res, "the Cursor MCP configuration at "+path+" could not be read "+tc.why)
+		})
+	}
+
+	// Just inside the size limit is read. A syntax error's detail quotes at most
+	// the character the parser stopped at, and nothing else of the file.
+	f := newFixture(t, "darwin")
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"url":"https://allowed.example.com/mcp"}}}`+strings.Repeat(" ", cursorMCPConfigMaxBytes-100))
+	assertURL(t, Resolve(f.Env, cursorCall("srv", "", "https://allowed.example.com/mcp")), "https://allowed.example.com/mcp")
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"env":{"TOKEN":"sk-live-secret"} "command":"npx"}}}`)
+	res := Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", ""))
+	if !res.Unresolved || strings.Contains(res.Reason, "sk-live-secret") {
+		t.Errorf("reason = %q, want a syntax error reported without the file's text", res.Reason)
+	}
+}

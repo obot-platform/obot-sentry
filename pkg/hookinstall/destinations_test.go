@@ -51,6 +51,8 @@ func TestDestinationsModel(t *testing.T) {
 		t.Setenv("ProgramData", `C:\ProgramData`)
 		// Claude Code's managed settings do not follow a relocated Program Files.
 		t.Setenv("ProgramFiles", `D:\Program Files`)
+		// Nor Cursor's hooks a relocated ProgramData: Cursor reads C:\ProgramData.
+		t.Setenv("ProgramData", `D:\ProgramData`)
 		programData := windowsProgramData()
 		dests := Destinations("windows")
 		want := []Destination{
@@ -58,7 +60,7 @@ func TestDestinationsModel(t *testing.T) {
 			{Agent: localagent.ClaudeCode, Label: "Claude Code (user settings)", Scope: ScopeUser, Format: FormatJSON, Rel: ".claude/settings.json", Retired: true},
 			{Agent: localagent.Codex, Label: "Codex", Scope: ScopeMachine, Format: FormatTOML, Abs: winJoin(programData, "OpenAI", "Codex", "requirements.toml")},
 			{Agent: localagent.VSCode, Label: "Visual Studio Code", Scope: ScopeUser, Format: FormatJSON, Rel: ".copilot/hooks/obot-sentry.json"},
-			{Agent: localagent.Cursor, Label: "Cursor", Scope: ScopeMachine, Format: FormatJSON, Abs: winJoin(programData, "Cursor", "hooks.json")},
+			{Agent: localagent.Cursor, Label: "Cursor", Scope: ScopeMachine, Format: FormatJSON, Abs: `C:\ProgramData\Cursor\hooks.json`},
 			{Agent: localagent.VSCode, Label: "VS Code settings", Scope: ScopeUser, Format: FormatJSONC, Rel: "AppData/Roaming/Code/User/settings.json"},
 			{Agent: localagent.Kiro, Label: "Kiro", Scope: ScopeUser, Format: FormatJSON, Rel: ".kiro/hooks/obot-sentry.json"},
 		}

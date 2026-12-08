@@ -284,6 +284,8 @@ type configLoader struct {
 	jsonServerSets  map[string]cachedServerSet
 	codexServerSets map[string]cachedServerSet
 	claudeDocs      map[string]cachedClaudeJSON
+	// cursorUnreadable says, per path, why a Cursor mcp.json was not read.
+	cursorUnreadable map[string]string
 }
 
 func newConfigLoader() *configLoader {
@@ -292,6 +294,8 @@ func newConfigLoader() *configLoader {
 		jsonServerSets:  map[string]cachedServerSet{},
 		codexServerSets: map[string]cachedServerSet{},
 		claudeDocs:      map[string]cachedClaudeJSON{},
+
+		cursorUnreadable: map[string]string{},
 	}
 }
 

@@ -304,3 +304,137 @@ func TestBuiltinNamesUseTheAgentsOwnForm(t *testing.T) {
 		}
 	}
 }
+
+// TestConfiguredPackageEnvironmentNames covers which names an entry's env may
+// carry, by runner. A refused name is one that can change the code a runner
+// executes or the server it downloads from; an allowed one is something a
+// server reads, or a setting that changes only how the interpreter reports.
+func TestConfiguredPackageEnvironmentNames(t *testing.T) {
+	cases := []struct {
+		command string
+		name    string
+		refused bool
+	}{
+		// The dynamic loader, whatever the variable.
+		{"npx", "DYLD_FALLBACK_LIBRARY_PATH", true},
+		{"uvx", "DYLD_IMAGE_SUFFIX", true},
+		{"npx", "LD_AUDIT", true},
+		// Not the loader's: other products name variables LD_….
+		{"npx", "LD_SDK_KEY", false},
+		// bash, when a version manager's shim stands in for the runner.
+		{"npx", "BASH_ENV", true},
+		{"uvx", "BASH_FUNC_python%%", true},
+		{"npx", "SHELLOPTS", true},
+		{"npx", "PS4", true},
+		{"npx", "ENV", false},
+		// Version managers choose the program a shim runs.
+		{"npx", "NVM_DIR", true},
+		{"npx", "VOLTA_HOME", true},
+		{"npx", "ASDF_DATA_DIR", true},
+		{"uvx", "MISE_DATA_DIR", true},
+		{"uvx", "PYENV_ROOT", true},
+		{"npx", "N_PREFIX", true},
+		// Whom the runner trusts to be the registry.
+		{"npx", "NODE_EXTRA_CA_CERTS", true},
+		{"uvx", "SSL_CERT_FILE", true},
+		{"npx", "SSL_CERT_DIR", true},
+		{"uvx", "REQUESTS_CA_BUNDLE", true},
+		// A proxy alone cannot answer as the registry, and servers behind a
+		// corporate proxy need one.
+		{"npx", "HTTPS_PROXY", false},
+		{"uvx", "ALL_PROXY", false},
+		{"npx", "NO_PROXY", false},
+		// What node loads.
+		{"npx", "NODE_COMPILE_CACHE", true},
+		{"npx", "NODE_ENV", false},
+		{"npx", "NODE_DEBUG", false},
+		{"uvx", "NODE_COMPILE_CACHE", false},
+		// uv's configuration, cache and tools live under the XDG directories.
+		{"uvx", "XDG_CONFIG_DIRS", true},
+		{"uvx", "XDG_CACHE_HOME", true},
+		{"uvx", "XDG_DATA_HOME", true},
+		{"npx", "XDG_CONFIG_DIRS", true},
+		{"npx", "XDG_CACHE_HOME", false},
+		// The interpreter: refused unless known to be harmless.
+		{"uvx", "PYTHONPYCACHEPREFIX", true},
+		{"uvx", "PYTHONSTARTUP", true},
+		{"uvx", "PYTHONUSERBASE", true},
+		{"uvx", "PYTHONBREAKPOINT", true},
+		{"uvx", "PYTHON_SOMETHING_NEW", true},
+		{"uvx", "pythonpycacheprefix", true},
+		{"uvx", "PYTHONUNBUFFERED", false},
+		{"uvx", "PYTHONIOENCODING", false},
+		{"uvx", "PYTHONWARNINGS", false},
+		{"uvx", "PYTHONDONTWRITEBYTECODE", false},
+		{"npx", "PYTHONPYCACHEPREFIX", false},
+		// Not a variable at all.
+		{"npx", "__proto__", true},
+		// What servers read.
+		{"npx", "GITHUB_TOKEN", false},
+		{"uvx", "OPENAI_API_KEY", false},
+		{"npx", "VIRTUAL_ENV", false},
+		{"uvx", "TZ", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.command+" "+tc.name, func(t *testing.T) {
+			res := resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server", mcpEntry{
+				Command:     tc.command,
+				Args:        []string{"allowed"},
+				Environment: map[string]string{tc.name: "value"},
+			})
+			if res.Unresolved != tc.refused {
+				t.Fatalf("unresolved = %v (%s), want %v", res.Unresolved, res.Reason, tc.refused)
+			}
+		})
+	}
+
+	// The same names in the hook's own environment are a developer's shell, and
+	// only the ones already refused there are.
+	for _, name := range []string{"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "NVM_DIR", "XDG_CONFIG_DIRS", "PYENV_ROOT", "BASH_ENV", "DYLD_FALLBACK_LIBRARY_PATH"} {
+		for _, command := range []string{"npx", "uvx"} {
+			res := resolved(Env{GOOS: "darwin", Environ: func() []string { return []string{name + "=value"} }}, "server", mcpEntry{
+				Command: command, Args: []string{"allowed"},
+			})
+			if res.Unresolved {
+				t.Errorf("inherited %s refused for %s: %s", name, command, res.Reason)
+			}
+		}
+	}
+}
+
+// TestShownText covers what of an entry's own text a reason may quote: enough
+// to say which entry, and no command line, credential or query string.
+func TestShownText(t *testing.T) {
+	for in, want := range map[string]string{
+		"npx":                                   "npx",
+		"node server.js --token=sk-live":        "node",
+		"env\nAPI_KEY=sk-live\nnpx":             "env",
+		"git+https://user:tok@github.com/a/b":   "git+https://…@github.com/a/b",
+		"https://example.com/x.tgz?token=abc#f": "https://example.com/x.tgz",
+		"https://example.com/a@b":               "https://example.com/a@b",
+		"@scope/pkg@1.2.3":                      "@scope/pkg@1.2.3",
+		strings.Repeat("é", 200):                strings.Repeat("é", maxShownTextRunes) + "…",
+		"":                                      "",
+	} {
+		if got := shownText(in); got != want {
+			t.Errorf("shownText(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	// Through a resolution: the reason names the executable and not its arguments.
+	res := resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server",
+		mcpEntry{Command: "node server.js --token=sk-live-secret"})
+	if !res.Unresolved || strings.Contains(string(mustJSON(res)), "sk-live-secret") || !strings.Contains(res.Reason, `"node"`) {
+		t.Errorf("reason = %q, want the executable named and the token left out", res.Reason)
+	}
+	res = resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server",
+		mcpEntry{Command: "npx", Args: []string{"git+https://user:tok-secret@github.com/a/b"}})
+	if !res.Unresolved || strings.Contains(string(mustJSON(res)), "tok-secret") {
+		t.Errorf("reason = %q, want the credential left out", res.Reason)
+	}
+	res = resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server",
+		mcpEntry{Command: "npx", Args: []string{"allowed"}, Environment: map[string]string{"NPM_CONFIG_" + strings.Repeat("X", 5000): "v"}})
+	if !res.Unresolved || len(res.Reason) > 600 {
+		t.Errorf("len(reason) = %d, want a long variable name bounded", len(res.Reason))
+	}
+}

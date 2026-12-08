@@ -54,7 +54,7 @@ Cursor reports what it launched by server name, so when two servers share a name
 
 Every Cursor server is unidentified in these cases, because a file the hook did not read might declare the name too:
 
-- One of the `mcp.json` files is there and the hook can't read it or parse it. The decision log names the file. Fix or remove it. This includes a syntax error, a folder in the file's place, and a file over 8 MB. The hook accepts comments and trailing commas. It rejects a few things Cursor accepts, because the two parsers read them differently, or may in other versions of Cursor, and the difference could hide an entry's `env` from the hook:
+- One of the `mcp.json` files is there and the hook can't read it or parse it. The decision log names the file. Fix or remove it. The reason says what is wrong, with a line number where there is one. This includes a syntax error, a folder in the file's place, and a file over 1 MB. The hook accepts comments and trailing commas. It rejects a few things Cursor accepts, because the two parsers read them differently, or may in other versions of Cursor, and the difference could hide an entry's `env` from the hook:
   - a `//` comment that holds a carriage return on its own
   - a Unicode line or paragraph separator (U+2028, U+2029) anywhere in the file. Inside a string, write it as `\u2028` or `\u2029`. Anywhere else, delete it. These characters are invisible in most editors; `grep -nE $'\xe2\x80\xa8|\xe2\x80\xa9' mcp.json` finds them.
   - a key named `__proto__` anywhere in the file
@@ -115,7 +115,17 @@ With `npx -p` or `uvx --from`, the first argument after the flags is the command
 
 A version must be a version number, a range, or a tag, such as `1.2.3`, `^1.2`, `1.x`, `latest`, or `>=1,<2`. A version that is an alias or a URL is unidentified, because it names other code. Examples are an npm alias such as `pkg@npm:other`, `file:` and `github:` versions, and git or tarball URLs. The hook does not detect some versions that name local files. The known limitation below lists them. A range that needs a space, such as `>=1.2 <2` or `1 || 2`, is also unidentified. Write the range without spaces, such as `1||2`, or pin a version.
 
-Environment variables follow the same rule. An MCP entry is unidentified when its `env` redirects the runner or the package source, or injects code. Examples are `PATH`, `NODE_OPTIONS`, `NPM_CONFIG_*`, `COREPACK_*`, `UV_*`, `PYTHONPATH`, and dynamic-loader variables. The hook accepts variables that the server only reads as input, such as `GITHUB_TOKEN`, and never sends their values to Obot. An entry is also unidentified when a variable's name contains `=`, because the part before the `=` is then the variable that gets set. The hook also refuses identity-changing variables in its own environment. It accepts an ordinary inherited `PATH`, including one that finds `npx` or `uvx` under Homebrew or another per-user install.
+Environment variables follow the same rule. An MCP entry is unidentified when its `env` redirects the runner or the package source, or injects code. The hook refuses these names in an entry's `env`:
+
+- For both runners: `PATH`, `HOME`, `XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, every `DYLD_*` variable, `LD_PRELOAD`, `LD_LIBRARY_PATH`, and `LD_AUDIT`.
+- For both runners, the certificate authority variables `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, and `CURL_CA_BUNDLE`. With one of these and a proxy, another server can answer as the registry. Proxy variables such as `HTTPS_PROXY` are accepted on their own.
+- For both runners, what a shell or a version manager reads when `npx` or `uvx` is a shim: `BASH_ENV`, `SHELLOPTS`, `BASHOPTS`, `PS4`, `BASH_FUNC_*`, `ASDF_*`, `MISE_*`, `VOLTA_*`, `NVM_*`, `NODENV_*`, `PYENV_*`, and `N_PREFIX`.
+- For `npx`: `NODE_OPTIONS`, `NODE_PATH`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_EXTRA_CA_CERTS`, `NODE_COMPILE_CACHE`, `NODE_REPL_EXTERNAL_MODULE`, `NPM_CONFIG_*`, and `COREPACK_*`.
+- For `uvx`: `UV_*`, `XDG_*`, and every `PYTHON*` variable except those that only change how the interpreter reports or buffers, such as `PYTHONUNBUFFERED`, `PYTHONIOENCODING`, `PYTHONUTF8`, `PYTHONDONTWRITEBYTECODE`, and `PYTHONWARNINGS`.
+
+The hook accepts variables that the server only reads as input, such as `GITHUB_TOKEN`, and never sends their values to Obot. An entry is also unidentified when a variable's name contains `=`, because the part before the `=` is then the variable that gets set. The hook also refuses a shorter list of identity-changing variables in its own environment. That list leaves out names a developer's shell or a managed machine sets for ordinary reasons, such as `NODE_EXTRA_CA_CERTS` and `NVM_DIR`. It accepts an ordinary inherited `PATH`, including one that finds `npx` or `uvx` under Homebrew or another per-user install.
+
+A reason in the decision log quotes only the first word of a command and the start of a package spec. It leaves out arguments, the credentials and query string of a URL, and anything past 128 characters.
 
 ### Known limitation: project files can replace a package
 
