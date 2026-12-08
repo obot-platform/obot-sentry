@@ -230,6 +230,10 @@ func TestCursorUnreadableScopeIsUnresolved(t *testing.T) {
 		"line separator in a key":                               "{\"no\u2028te\": 1, \"mcpServers\": {}}",
 		"paragraph separator in a block comment":                "/* a\u2029b */ {\"mcpServers\": {}}",
 		"carriage returns in a comment that reach no line feed": "{\"mcpServers\": {}} // x\r\r{}",
+		"a space between a carriage return and the line feed":   "{\"mcpServers\": {}} // x\r \r\n",
+		// Never closed, and deep enough that the parser would not survive it.
+		"nested far too deeply":                 strings.Repeat("[", 700000),
+		"nested far too deeply after a comment": "// c\n" + strings.Repeat("{\"a\":", 700000),
 		// Deeper than the hook's parser may be given. It would not return.
 		"nested too deeply":          strings.Repeat("[", maxJSONCDepth+1),
 		"larger than the hook reads": `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + strings.Repeat(" ", maxConfigBytes),
@@ -353,6 +357,10 @@ func TestCursorFileThatDeclaresNoServerIsNotUnreadable(t *testing.T) {
 		"old Mac line endings":                   "{\r  \"mcpServers\": {}\r}\r",
 		"doubled carriage returns":               "{\r\r\n  \"mcpServers\": {}\r\r\n}\r\r\n",
 		"doubled carriage returns and a comment": "{\r\r\n // c\r\r\n \"mcpServers\": {}\r\r\n}\r\r\n",
+		"tripled carriage returns and a comment": "{\"mcpServers\": {}} // c\r\r\r\n",
+		// Exactly as deep as the hook reads, in a file that needs the comment
+		// stripped first.
+		"nested to the limit": "// c\n{\"mcpServers\": {}, \"x\": " + strings.Repeat("[", 9999) + strings.Repeat("]", 9999) + "}",
 		// The escape is how a separator is written, and it is not the character.
 		"escaped line separators in a string": `{"note": "a\u2028b\u2029c", "mcp\u0053ervers": 1, "mcpServers": {}}`,
 		"carriage return in a block comment":  "/* a\rb */ {\"mcpServers\": {}}",
@@ -567,6 +575,27 @@ func TestStandardizeJSONCLimitsNesting(t *testing.T) {
 			t.Errorf("%s: err = %v, want the nesting limit", name, err)
 		}
 	}
+	// The limit is encoding/json's, as a number: a file that deep loads through
+	// the shared loader, and one level deeper does not.
+	if maxJSONCDepth != 10000 {
+		t.Errorf("maxJSONCDepth = %d, want encoding/json's limit of 10000", maxJSONCDepth)
+	}
+	f := newFixture(t, "darwin")
+	var out any
+	if res := loadJSON(f.write(f.path("at.json"), "// c\n"+string(deep(10000))), &out); res != loadOK {
+		t.Errorf("loadJSON at 10,000 levels = %v, want it loaded", res)
+	}
+	if res := loadJSON(f.write(f.path("past.json"), "// c\n"+string(deep(10001))), &out); res != loadUnusable {
+		t.Errorf("loadJSON at 10,001 levels = %v, want it unusable", res)
+	}
+	// An escaped quote does not end a string, so the brackets after it are text.
+	if _, err := standardizeJSONC([]byte(`{"a":"\"` + strings.Repeat("[", maxJSONCDepth+1) + `"}`)); err != nil {
+		t.Errorf("brackets after an escaped quote in a string: %v", err)
+	}
+	if !jsoncDepthExceeds([]byte("]]][[["), 2) {
+		t.Error("closers before any opener lowered the count below zero")
+	}
+
 	// Brackets in strings and comments open nothing, and a closed one is closed.
 	flat := `{"a": "` + strings.Repeat("[", maxJSONCDepth+1) + `\"[", /* ` + strings.Repeat("{", maxJSONCDepth+1) + ` */ "b": [` +
 		strings.Repeat("[],", maxJSONCDepth+1) + `0]} // ` + strings.Repeat("[", maxJSONCDepth+1) + "\n"

@@ -56,7 +56,7 @@ Every Cursor server is unidentified in these cases, because a file the hook did 
 
 - One of the `mcp.json` files is there and the hook can't read it or parse it. The decision log names the file. Fix or remove it. This includes a syntax error, a folder in the file's place, and a file over 8 MB. The hook accepts comments and trailing commas. It rejects a few things Cursor accepts, because the two parsers read them differently, or may in other versions of Cursor, and the difference could hide an entry's `env` from the hook:
   - a `//` comment that holds a carriage return on its own
-  - a Unicode line or paragraph separator (U+2028, U+2029) anywhere in the file. Inside a value, write it as `\u2028` or `\u2029`. Anywhere else, delete it. These characters are invisible in most editors; `grep -n $'\xe2\x80\xa8\|\xe2\x80\xa9' mcp.json` finds them.
+  - a Unicode line or paragraph separator (U+2028, U+2029) anywhere in the file. Inside a string, write it as `\u2028` or `\u2029`. Anywhere else, delete it. These characters are invisible in most editors; `grep -nE $'\xe2\x80\xa8|\xe2\x80\xa9' mcp.json` finds them.
   - a key named `__proto__` anywhere in the file
 
   The hook also rejects some characters outside strings that Cursor may accept, such as a non-breaking space. It rejects a file nested more than 10,000 levels deep.

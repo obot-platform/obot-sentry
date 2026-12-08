@@ -84,19 +84,28 @@ var uvxInheritedConfigEnv = map[string]struct{}{
 func unsafeConfiguredPackageEnv(run runner, env map[string]string) (string, bool) {
 	names := slices.Sorted(maps.Keys(env))
 	for _, name := range names {
-		// A process environment is a list of NAME=value strings, and an agent
-		// builds each from a configured name and its value. A name that holds "="
-		// is therefore another variable: {"NODE_OPTIONS=--require x": "y"} sets
-		// NODE_OPTIONS, and would pass a check of the whole name. Probed on
-		// cursor-agent 2026.12.04, where a server started with a variable set
-		// this way. No variable's name holds "=", or a NUL, so such an entry is
-		// refused whatever it would set. Only the part before it is reported:
-		// the rest is a value, which never leaves the device.
-		if i := strings.IndexAny(name, "=\x00"); i >= 0 {
-			return name[:i], true
-		}
 		if packageEnvAffectsIdentity(run, name, true) {
 			return name, true
+		}
+	}
+	return "", false
+}
+
+// malformedPackageEnvName finds a configured name that is not a variable's name
+// at all, and returns the part of it that is.
+//
+// A process environment is a list of NAME=value strings, and an agent builds
+// each from a configured name and its value. A name that holds "=" is
+// therefore another variable: {"NODE_OPTIONS=--require x": "y"} sets
+// NODE_OPTIONS, and would pass a check of the whole name. Probed on
+// cursor-agent 2026.12.04, where a server started with a variable set this
+// way. No variable's name holds "=", or a NUL, so such an entry is refused
+// whatever it would set. Only the part before it is returned: the rest is a
+// value, which never leaves the device.
+func malformedPackageEnvName(env map[string]string) (string, bool) {
+	for _, name := range slices.Sorted(maps.Keys(env)) {
+		if i := strings.IndexAny(name, "=\x00"); i >= 0 {
+			return name[:i], true
 		}
 	}
 	return "", false

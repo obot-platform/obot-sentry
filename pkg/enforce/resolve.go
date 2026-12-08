@@ -235,6 +235,10 @@ func resolvedStdio(env Env, matchedKey string, entry mcpEntry, executable string
 		return fail(err.Error())
 	}
 	run, _ := parseRunner(command, env.GOOS) // resolvePackage already accepted it.
+	if prefix, ok := malformedPackageEnvName(entry.Environment); ok {
+		return fail(fmt.Sprintf(
+			"a stdio package runner environment variable name, beginning %q, holds \"=\" or a NUL, so it sets a variable other than the one it names", prefix))
+	}
 	if name, ok := unsafeConfiguredPackageEnv(run, entry.Environment); ok {
 		return fail(fmt.Sprintf(
 			"stdio package runner environment variable %q can change which code executes", name))

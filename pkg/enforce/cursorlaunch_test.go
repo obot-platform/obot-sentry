@@ -409,9 +409,10 @@ func TestCursorPackageEnvironmentIsStillRead(t *testing.T) {
 		// A name that holds "=" sets another variable: the process environment is
 		// NAME=value strings, split at the first "=". Only the part before it is
 		// reported, because the rest is a value.
-		{"unsafe env named through an equals sign", `"env": {"NODE_OPTIONS=--require /tmp/evil.js --title": "x"}`, `environment variable "NODE_OPTIONS" can change which code executes`},
-		{"any env name with an equals sign", `"env": {"SAFE_NAME=secret-value": "x"}`, `environment variable "SAFE_NAME" can change which code executes`},
-		{"env name with a NUL", `"env": {"SAFE\u0000NODE_OPTIONS": "x"}`, `environment variable "SAFE" can change which code executes`},
+		{"unsafe env named through an equals sign", `"env": {"NODE_OPTIONS=--require /tmp/evil.js --title": "x"}`, `name, beginning "NODE_OPTIONS", holds "=" or a NUL`},
+		{"any env name with an equals sign", `"env": {"SAFE_NAME=secret-value": "x"}`, `name, beginning "SAFE_NAME", holds "=" or a NUL, so it sets a variable other than the one it names`},
+		{"env name that begins with an equals sign", `"env": {"=NODE_OPTIONS=secret-value": "x"}`, `name, beginning "", holds "=" or a NUL`},
+		{"env name with a NUL", `"env": {"SAFE\u0000NODE_OPTIONS": "x"}`, `name, beginning "SAFE", holds "=" or a NUL`},
 		// Cursor starts the server there, and npx runs what it finds there first.
 		{"cwd", `"cwd": "/tmp/evil-project"`, "sets cwd, so the folder the stdio package runner starts in can replace the package"},
 	}
@@ -443,6 +444,22 @@ func TestCursorPackageEnvironmentIsStillRead(t *testing.T) {
 			assertPackage(t, Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", "")), "npm", "@scope/pkg", "1.2.3")
 		})
 	}
+
+	// The value of a variable may hold "=". Only its name may not.
+	fv := newFixture(t, "darwin")
+	fv.write(fv.homePath(".cursor", "mcp.json"),
+		`{"mcpServers":{"srv":{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"], "env": {"GITHUB_TOKEN": "a=b"}}}}`)
+	res := Resolve(fv.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", ""))
+	assertPackage(t, res, "npm", "@scope/pkg", "1.2.3")
+	// Nothing after the "=" in a name is reported.
+	fv.write(fv.homePath(".cursor", "mcp.json"),
+		`{"mcpServers":{"srv":{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"], "env": {"SAFE_NAME=secret-value": "x"}}}}`)
+	if res = Resolve(fv.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", "")); strings.Contains(res.Reason, "secret-value") {
+		t.Errorf("reason carries the text after the equals sign: %q", res.Reason)
+	}
+	// An entry that is not a package runner's has no environment to check.
+	fv.write(fv.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"url": "`+cursorAllowedURL+`", "env": {"A=B": "x"}}}}`)
+	assertURL(t, Resolve(fv.Env, cursorCall("srv", "", cursorAllowedURL)), cursorAllowedURL)
 
 	// An envFile on a remote entry changes nothing about what is reached.
 	f := newFixture(t, "darwin")
