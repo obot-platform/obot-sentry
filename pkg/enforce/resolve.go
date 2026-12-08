@@ -17,12 +17,13 @@ type mcpEntry struct {
 	Command     string            `json:"command" toml:"command"`
 	Args        []string          `json:"args" toml:"args"`
 	Environment map[string]string `json:"env" toml:"env"`
-	// envUnverifiable says why Environment is not the whole of what the entry
-	// adds to the server's environment, when it is not. Only Cursor's decoder
-	// sets it (see cursorServerEntry).
-	envUnverifiable string
-	// transport is a Cursor entry's type field as written, which decides whether
-	// Cursor uses the entry's command or its url. Only Cursor's decoder sets it.
+	// runnerUnverifiable says why the entry's command, arguments and Environment
+	// are not the whole of what decides which code a package runner executes,
+	// when they are not. Only Cursor's decoder sets it (see cursorServerEntry).
+	runnerUnverifiable string
+	// transport is the type field, as written, of a Cursor entry that has both a
+	// command and a url, where it decides which one Cursor uses. Only Cursor's
+	// decoder sets it.
 	transport string
 }
 
@@ -128,7 +129,9 @@ type CursorLaunch struct {
 // Code's managed MCP config, whose server set the agent documents as
 // non-overridable — see claudecode.go.
 //
-// A file that is absent, unreadable, or malformed is skipped rather than fatal.
+// A file that is absent, unreadable, or malformed is skipped rather than fatal,
+// except for Cursor, where a file that cannot be read leaves every name
+// unresolved (see resolveCursor).
 // When no source matches, the result is marked unresolved with a specific reason
 // and reported to Obot anyway; the resolver never decides.
 func Resolve(env Env, req ResolveRequest) Resolution {
@@ -149,9 +152,10 @@ func resolve(ctx context.Context, loader *configLoader, env Env, req ResolveRequ
 		return unresolved(strings.TrimSpace(req.ServerName), "MCP server resolution was cancelled")
 	}
 	serverName := strings.TrimSpace(req.ServerName)
-	if req.Agent == localagent.ClaudeCode {
-		// Claude Code's mcp_server.name is the configuration key exactly as
-		// written, whitespace included; see classifyClaudeCodePreTool.
+	if req.Agent == localagent.ClaudeCode || req.Agent == localagent.Cursor {
+		// Claude Code's mcp_server.name and Cursor's mcp_server_name are the
+		// configuration key exactly as written, whitespace included; see
+		// classifyClaudeCodePreTool and resolveCursor.
 		serverName = req.ServerName
 	}
 	if serverName == "" {
@@ -235,8 +239,8 @@ func resolvedStdio(env Env, matchedKey string, entry mcpEntry, executable string
 		return fail(fmt.Sprintf(
 			"stdio package runner environment variable %q can change which code executes", name))
 	}
-	if entry.envUnverifiable != "" {
-		return fail(entry.envUnverifiable)
+	if entry.runnerUnverifiable != "" {
+		return fail(entry.runnerUnverifiable)
 	}
 	if name, ok := unsafeInheritedPackageEnv(run, env.environ()); ok {
 		return fail(fmt.Sprintf(

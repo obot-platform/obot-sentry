@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/BurntSushi/toml"
 	"github.com/tailscale/hujson"
@@ -331,7 +332,10 @@ func (l *configLoader) readConfigUncached(ctx context.Context, path string, limi
 	}
 	f, err := openConfigFile(path)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		// ENOTDIR is a path through something that is not a directory, such as a
+		// .cursor that is a regular file. No file can be at such a path, so it is
+		// absent rather than present and unreadable.
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			return nil, loadAbsent
 		}
 		return nil, loadUnusable

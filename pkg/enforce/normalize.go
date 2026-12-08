@@ -396,7 +396,9 @@ func normalizeCursorMCP(ctx context.Context, env Env, raw []byte) (Call, error) 
 
 	// An absent mcp_server_name leaves the server unnamed, which resolve() reports
 	// as unresolved rather than deciding on: Obot gets the call and decides.
-	class := classifyCursorMCP(toolName, strings.TrimSpace(hook.MCPServerName))
+	// The name is used exactly as sent. Cursor reports a configuration key
+	// verbatim, whitespace included, and "srv " is a different server from "srv".
+	class := classifyCursorMCP(toolName, hook.MCPServerName)
 	return buildCall(ctx, env, localagent.Cursor, class, ResolveRequest{
 		Agent:          localagent.Cursor,
 		ServerName:     class.ServerName,

@@ -6,11 +6,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/obot-platform/obot-sentry/pkg/localagent"
 	"github.com/obot-platform/obot/apiclient/types"
+	"github.com/tailscale/hujson"
 )
+
+// cursorPrivateInferenceEnv names a TOML file Cursor loads MCP servers from, as
+// read in the cursor-agent 2026.12.04 bundle. The hook does not read it.
+const cursorPrivateInferenceEnv = "CURSOR_PRIVATE_INFERENCE_CONFIG"
 
 // cursorPluginPrefix begins the name Cursor gives a server a plugin registers:
 // plugin-<plugin>-<server>.
@@ -46,7 +54,34 @@ func resolveCursor(ctx context.Context, loader *configLoader, env Env, req Resol
 	// deliberately awkward keys — mixed case, dots, an at-sign, a space, leading and
 	// trailing hyphens — and every one came back byte-identical. This event names the
 	// server; it does not build a tool namespace.
+	//
+	// So the name is matched exactly as sent, whitespace included: "srv " is a
+	// different key from "srv", and may be a different server.
 	names := cursorLookupNames(displayName)
+
+	if strings.ContainsRune(displayName, utf8.RuneError) {
+		// encoding/json decodes an unpaired UTF-16 surrogate escape as U+FFFD, in
+		// the payload and in every configuration key, where Cursor's parser keeps
+		// it. Keys Cursor tells apart, such as "a\ud800" and "a\udc00", then
+		// become one key here, so a name holding U+FFFD names no key reliably.
+		return unresolved(displayName, fmt.Sprintf(
+			"the MCP server name %q holds a character the hook cannot match reliably", displayName))
+	}
+	if env.getenv(cursorPrivateInferenceEnv) != "" {
+		// A source of servers the hook does not read, and one the user chooses. A
+		// server it defines could share a name with an mcp.json entry, which is the
+		// case the payload cannot be trusted in.
+		return unresolved(displayName, fmt.Sprintf(
+			"%s is set, and the hook does not read the MCP servers Cursor loads from it", cursorPrivateInferenceEnv))
+	}
+	for _, root := range req.WorkspaceRoots {
+		// Read exactly as sent. A root that is not an absolute path names no file
+		// the hook can find, and one it cannot find may declare this name.
+		if !filepath.IsAbs(root) || strings.ContainsRune(root, utf8.RuneError) {
+			return unresolved(displayName,
+				"Cursor reported a workspace root that is not a usable absolute path, so the project's MCP configuration cannot be read")
+		}
+	}
 
 	// Every name the lookup would try, not only the one reported: a key the
 	// user- rung reaches is as much a plugin's or an extension's name as one
@@ -101,13 +136,18 @@ func resolveCursor(ctx context.Context, loader *configLoader, env Env, req Resol
 		return resolvedCursor(env, m.key, m.entry, req.CursorLaunch, displayName)
 	}
 	// The name is defined differently in more than one place, and the payload may
-	// not choose between them (see cursorScopes).
+	// not choose between them (see cursorScopes). The reason names the first
+	// definition that differs: another key, or the same key in another scope.
 	for _, peer := range peers[1:] {
+		if sameEntry(peers[0].entry, peer.entry) {
+			continue
+		}
 		if peer.key != peers[0].key {
 			return unresolved(displayName, fmt.Sprintf(
 				"MCP server %q could be the Cursor configuration key %q or %q, which are defined differently, and the hook cannot tell which one ran; rename one of them",
 				displayName, peers[0].key, peer.key))
 		}
+		break
 	}
 	return ambiguous(localagent.Cursor, displayName)
 }
@@ -117,7 +157,10 @@ func resolveCursor(ctx context.Context, loader *configLoader, env Env, req Resol
 // key user-foo or the key foo and nothing says which. All Cursor scopes are
 // peers, so unlike resolveScopes there is no rank to stop at.
 //
-// unreadable is the first file that exists and could not be read or decoded.
+// unreadable is the first file that could not be read or decoded. A file that
+// is not there is not one, and neither is one that can declare no server (see
+// cursorServers). A file that cannot be opened for any other reason is, even
+// when that leaves it unknown whether the file exists.
 func cursorMatches(ctx context.Context, scopes []scope, names []string, tr *tracer) (peers []match, unreadable string) {
 	for _, s := range scopes {
 		set, res := s.load(ctx)
@@ -154,7 +197,10 @@ func cursorMatches(ctx context.Context, scopes []scope, names []string, tr *trac
 // the entry would be one more place to disagree with Cursor; the payload reports
 // the outcome.
 func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLaunch, displayName string) Resolution {
-	command, rawURL := strings.TrimSpace(entry.Command), strings.TrimSpace(entry.URL)
+	// Nothing here is trimmed. Cursor does not trim: it reports an entry's url
+	// as written and, when the entry has arguments, runs its command as written,
+	// so " npx" is a program of that name and not the runner.
+	command, rawURL := entry.Command, entry.URL
 	if launch == nil {
 		// The payload-free diagnostic. An entry with one transport resolves as it
 		// would for a call whose payload agrees with it.
@@ -169,14 +215,15 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 	if reason != "" {
 		return unresolved(matchedKey, reason)
 	}
-	if reportedURL == "" && reportedCommand == displayName {
-		// Cursor 3.13 and earlier sent the server's name as command, and no url.
-		// Cursor 3.33.17 still did for two remote servers that answered its tool
-		// listing, whose urls were written "HTTP://127.0.0.1:3901/mcp/" and
-		// "http://127.0.0.1:3901/a/../mcp"; why is not known. That says nothing about what was
-		// launched, whatever the entry says: a key spelled as its own command line
-		// would agree with it. A current Cursor sends the same thing for such a
-		// key, and is refused with it.
+	if reportedURL == "" && slices.Contains(cursorLookupNames(displayName), reportedCommand) {
+		// Cursor 3.12 and 3.13 sent the server's name as command, and no url. Cursor 3.33.17
+		// still did for two remote servers that answered its tool listing, whose
+		// urls were written "HTTP://127.0.0.1:3901/mcp/" and
+		// "http://127.0.0.1:3901/a/../mcp"; the cursor-agent 2026.12.04 bundle
+		// falls back to the name when it cannot look the server's configuration
+		// up. That says nothing about what was launched, whatever the entry says:
+		// a key spelled as its own command line would agree with it. A current
+		// Cursor sends the same thing for such a key, and is refused with it.
 		res := unresolved(matchedKey, fmt.Sprintf(
 			"Cursor did not report what MCP server %q launches, so its configuration entry cannot be checked; Cursor may need updating", matchedKey))
 		res.Identity.Command = executableOf(command)
@@ -219,6 +266,11 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 	changed := fmt.Sprintf(
 		"Cursor reported a command for MCP server %q that does not launch what its configuration entry names; the entry may have changed since Cursor loaded it",
 		matchedKey)
+	if reason := cursorRunnerWhitespace(command, entry.Args, env.GOOS); reason != "" {
+		res := unresolved(matchedKey, reason)
+		res.Identity.Command = executable
+		return res
+	}
 	res := resolvedStdio(env, matchedKey, entry, executable)
 	if res.Identity.Package == nil {
 		// Not a package the entry identifies, so there is no identity for the
@@ -239,13 +291,44 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 	if err != nil || *launched != *res.Identity.Package {
 		return mismatch(executable, changed)
 	}
+	// The words that decide what runs must be exactly the runner and its leading
+	// arguments, joined by one space each, from the first byte of the report. A
+	// leading space, a doubled one, or any other whitespace in them means the
+	// program Cursor ran, or an argument it passed, is not the word read here:
+	// the parsers above trim what they are given.
+	identity := append([]string{executable}, reportedArgs[:packageIdentityArgs(executable, reportedArgs, env.GOOS)]...)
+	prefix := strings.Join(identity, " ")
+	if slices.ContainsFunc(identity, hasSpace) || (reportedCommand != prefix && !strings.HasPrefix(reportedCommand, prefix+" ")) {
+		return mismatch(executable, changed)
+	}
 	return res
 }
 
+// cursorRunnerWhitespace refuses a package-runner entry whose command, or an
+// argument that decides what runs, holds whitespace. The package parsers trim
+// what they read, and Cursor does not: with arguments present it runs the
+// command string as written (read in the cursor-agent 2026.12.04 bundle), so
+// "npx " or " npx" is another program on PATH.
+func cursorRunnerWhitespace(command string, args []string, goos string) string {
+	if _, err := parseRunner(command, goos); err != nil {
+		return "" // Not a runner; resolvedStdio says why.
+	}
+	if hasSpace(command) {
+		return "the MCP server entry's command has whitespace around the package runner's name, so it may be another program"
+	}
+	if slices.ContainsFunc(args[:packageIdentityArgs(command, args, goos)], hasSpace) {
+		return "a stdio package runner argument that decides what runs contains whitespace"
+	}
+	return ""
+}
+
+func hasSpace(s string) bool {
+	return strings.ContainsFunc(s, unicode.IsSpace)
+}
+
 // reportedWords splits a reported command where Cursor joined it: at single
-// spaces. Other whitespace stays inside its word, where it is refused as part of
-// a runner name or a package spec rather than read as a separator Cursor would
-// not have split the command on.
+// spaces. Any other whitespace stays inside its word; resolvedCursor refuses it
+// in the words that decide what runs.
 func reportedWords(command string) (string, []string) {
 	var words []string
 	for word := range strings.SplitSeq(command, " ") {
@@ -262,8 +345,15 @@ func reportedWords(command string) (string, []string) {
 // reported returns the one transport the payload names: a command or a URL.
 // reason is set when it names neither or both, or names two URLs.
 func (l *CursorLaunch) reported() (command, rawURL, reason string) {
-	command = strings.TrimSpace(l.Command)
-	rawURL, serverURL := strings.TrimSpace(l.URL), strings.TrimSpace(l.ServerURL)
+	// As sent, apart from a field that is only whitespace, which reports nothing.
+	blank := func(s string) string {
+		if strings.TrimSpace(s) == "" {
+			return ""
+		}
+		return s
+	}
+	command, rawURL = blank(l.Command), blank(l.URL)
+	serverURL := blank(l.ServerURL)
 	switch {
 	case rawURL == "":
 		rawURL = serverURL
@@ -299,7 +389,8 @@ func (l *CursorLaunch) reported() (command, rawURL, reason string) {
 func cursorScopes(loader *configLoader, env Env, req ResolveRequest) []scope {
 	paths := make([]string, 0, len(req.WorkspaceRoots)+1)
 	for _, root := range req.WorkspaceRoots {
-		if root = strings.TrimSpace(root); filepath.IsAbs(root) {
+		// resolveCursor has already refused a root that is not absolute.
+		if filepath.IsAbs(root) {
 			paths = append(paths, filepath.Join(filepath.Clean(root), ".cursor", "mcp.json"))
 		}
 	}
@@ -324,6 +415,11 @@ func cursorScopes(loader *configLoader, env Env, req ResolveRequest) []scope {
 // command. encoding/json matches struct tags case-insensitively and merges a
 // repeated key, so decoding through tagged structs would let a decoy answer for
 // an entry, or a second "MCPSERVERS" table add to the first.
+//
+// A file that can declare no server is read as one with none: an empty file,
+// one holding only whitespace or comments, a null document, or a null
+// mcpServers. Anything else that is not an object with an mcpServers table is
+// unusable, which resolveCursor does not let another scope answer past.
 func cursorServers(loader *configLoader, path string) func(context.Context) (serverSet, loadResult) {
 	return func(ctx context.Context) (serverSet, loadResult) {
 		if ctx.Err() != nil {
@@ -332,27 +428,52 @@ func cursorServers(loader *configLoader, path string) func(context.Context) (ser
 		if cached, ok := loader.jsonServerSets[path]; ok {
 			return cached.set, cached.res
 		}
-		var raw json.RawMessage
-		res := loader.loadJSON(ctx, path, &raw)
+		data, res := loader.readConfig(ctx, path)
 		if ctx.Err() != nil {
 			return nil, loadUnusable
 		}
 		var set serverSet
 		if res == loadOK {
-			members, ok := exactObject(raw)
-			table, tableOK := objectMember(members, mcpServersKey)
-			if !ok || !tableOK {
-				res = loadUnusable
-			} else {
-				set = make(serverSet, len(table))
-				for name, entry := range table {
-					set[name] = cursorServerEntry(entry)
-				}
-			}
+			set, res = cursorServerTable(data)
 		}
 		loader.jsonServerSets[path] = cachedServerSet{set: set, res: res}
 		return set, res
 	}
+}
+
+func cursorServerTable(data []byte) (serverSet, loadResult) {
+	// Cursor reads mcp.json as JSONC, so comments and trailing commas are
+	// standardized away first.
+	standard, err := hujson.Standardize(data)
+	if err != nil {
+		// No value at all is an error to the parser. Whether that is all that is
+		// wrong shows when a value is supplied: the file held only whitespace and
+		// comments if it then parses to that value alone.
+		padded, err := hujson.Standardize(append(bytes.Clone(data), "\nnull"...))
+		if err != nil || !jsonNull(padded) {
+			return nil, loadUnusable
+		}
+		return serverSet{}, loadOK
+	}
+	if jsonNull(standard) {
+		return serverSet{}, loadOK
+	}
+	members, ok := exactObject(standard)
+	if !ok {
+		return nil, loadUnusable
+	}
+	if jsonNull(members[mcpServersKey]) {
+		return serverSet{}, loadOK
+	}
+	table, ok := objectMember(members, mcpServersKey)
+	if !ok {
+		return nil, loadUnusable
+	}
+	set := make(serverSet, len(table))
+	for name, entry := range table {
+		set[name] = cursorServerEntry(entry)
+	}
+	return set, loadOK
 }
 
 // cursorServerEntry decodes one mcp.json entry by exact key. Like decodeServers
@@ -361,9 +482,10 @@ func cursorServers(loader *configLoader, path string) func(context.Context) (ser
 // another scope to answer for it.
 //
 // A field of the wrong JSON type is left empty, with one exception. An env that
-// is not a record, or an envFile, means the environment the server gets is not
-// the one read here, and that is recorded rather than dropped: the payload does
-// not report an environment, so the entry is the only evidence there is of one.
+// is not a record, an envFile, or a cwd means that what a package runner
+// executes is not decided by what is read here, and that is recorded rather
+// than dropped: the payload reports none of them, so the entry is the only
+// evidence there is.
 func cursorServerEntry(raw json.RawMessage) mcpEntry {
 	members, ok := exactObject(raw)
 	if !ok {
@@ -373,10 +495,14 @@ func cursorServerEntry(raw json.RawMessage) mcpEntry {
 	entry.Command, _, _ = exactString(members, "command")
 	entry.URL, _, _ = exactString(members, "url")
 	entry.Args, _ = optionalStrings(members, "args")
-	// The type decides which of a command and a url Cursor uses, so two entries
-	// that differ only in it are different servers. Kept as written, whatever its
-	// JSON type, because it is only ever compared.
-	entry.transport = string(bytes.TrimSpace(members["type"]))
+	// When an entry has both, the type decides which of the command and the url
+	// Cursor uses, so two such entries that differ only in it are different
+	// servers. Kept as written, whatever its JSON type, because it is only ever
+	// compared. With one of them there is nothing for it to decide, and a
+	// "type": "stdio" one scope writes and another omits is no difference.
+	if entry.Command != "" && entry.URL != "" {
+		entry.transport = string(bytes.TrimSpace(members["type"]))
+	}
 	if env, ok := objectMember(members, "env"); ok {
 		// Only the names are checked, so a value need not be a string to be
 		// read: {"PORT": 3000} names PORT whatever Cursor makes of the number.
@@ -387,13 +513,19 @@ func cursorServerEntry(raw json.RawMessage) mcpEntry {
 			entry.Environment[name], _ = jsonString(raw)
 		}
 	} else if !jsonNull(members["env"]) {
-		entry.envUnverifiable = "the MCP server entry's env could not be read, so the stdio package runner's environment cannot be checked"
+		entry.runnerUnverifiable = "the MCP server entry's env could not be read, so the stdio package runner's environment cannot be checked"
 	}
 	if envFile, present := members["envFile"]; present && !jsonNull(envFile) {
 		// Cursor's IDE loads the file into the server's environment. It can set
 		// NODE_OPTIONS as well as env can, and it can change after the server
 		// starts, so its contents are not something to read and vouch for.
-		entry.envUnverifiable = "the MCP server entry sets envFile, so the stdio package runner's environment cannot be checked"
+		entry.runnerUnverifiable = "the MCP server entry sets envFile, so the stdio package runner's environment cannot be checked"
+	}
+	if cwd, present := members["cwd"]; present && !jsonNull(cwd) {
+		// Cursor starts the server in this folder, and a package runner looks
+		// there before the registry: a node_modules/.bin or an .npmrc in it
+		// replaces the package the entry names.
+		entry.runnerUnverifiable = "the MCP server entry sets cwd, so the folder the stdio package runner starts in can replace the package"
 	}
 	return entry
 }

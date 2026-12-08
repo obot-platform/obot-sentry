@@ -156,7 +156,7 @@ func agree(peers []match) (match, bool) {
 
 func sameEntry(a, b mcpEntry) bool {
 	return a.URL == b.URL && a.Command == b.Command && slices.Equal(a.Args, b.Args) &&
-		maps.Equal(a.Environment, b.Environment) && a.envUnverifiable == b.envUnverifiable && a.transport == b.transport
+		maps.Equal(a.Environment, b.Environment) && a.runnerUnverifiable == b.runnerUnverifiable && a.transport == b.transport
 }
 
 func ambiguous(agent localagent.Agent, name string) Resolution {

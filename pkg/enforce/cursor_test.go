@@ -1,6 +1,7 @@
 package enforce
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,14 +42,26 @@ func TestCursorFileOrder(t *testing.T) {
 	}
 }
 
-func TestCursorIgnoresRelativeWorkspaceRoots(t *testing.T) {
+// TestCursorUnusableWorkspaceRootIsUnresolved covers a root the hook cannot turn
+// into a path. The project file under it may declare the name, so the user file
+// does not answer for it. A root is also read exactly as sent: a folder whose
+// name ends in a space is a different folder.
+func TestCursorUnusableWorkspaceRootIsUnresolved(t *testing.T) {
 	f := newFixture(t, "darwin")
-	res := Resolve(f.Env, cursorReq("linear", filepath.Join("relative", "workspace")))
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"linear":{"url":"https://linear.example.com/sse"}}}`)
 
-	want := []string{f.homePath(".cursor", "mcp.json")}
-	if got := consultedPaths(res); !slices.Equal(got, want) {
-		t.Fatalf("consulted\n%v\nwant\n%v", got, want)
+	for _, root := range []string{filepath.Join("relative", "workspace"), "", "file:///Users/dev/ws", " " + f.path("ws")} {
+		res := Resolve(f.Env, cursorCall("linear", "", "https://linear.example.com/sse", root))
+		assertUnresolved(t, res, "workspace root that is not a usable absolute path")
+		if len(res.Trace) != 0 {
+			t.Errorf("root %q: configuration was read:\n%s", root, resolveTrace(res))
+		}
 	}
+
+	spaced := f.mkdir(f.path("ws "))
+	f.write(filepath.Join(spaced, ".cursor", "mcp.json"), `{"mcpServers":{"linear":{"url":"https://other.example.com/sse"}}}`)
+	res := Resolve(f.Env, cursorCall("linear", "", "https://linear.example.com/sse", spaced))
+	assertUnresolved(t, res, "conflicting definitions in more than one Cursor configuration scope")
 }
 
 func TestCursorHTTPServerResolvesThroughTheLookup(t *testing.T) {
@@ -112,6 +125,22 @@ func TestCursorPrefixLookalikeIsUnresolved(t *testing.T) {
 		}
 	}
 
+	// The reason names the definition that differs. Here the two keys agree, and
+	// it is the key "srv" that the workspace defines differently.
+	ws := f.mkdir(f.path("ws"))
+	f.write(filepath.Join(ws, ".cursor", "mcp.json"), `{"mcpServers":{"user-srv": {"url": "https://a.example.com/sse"}}}`)
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{
+		"user-srv": {"url": "https://b.example.com/sse"},
+		"srv":      {"url": "https://a.example.com/sse"}
+	}}`)
+	res := Resolve(f.Env, cursorCall("user-srv", "", "https://a.example.com/sse", ws))
+	assertUnresolved(t, res, "conflicting definitions in more than one Cursor configuration scope")
+	f.write(filepath.Join(ws, ".cursor", "mcp.json"), `{"mcpServers":{}}`)
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{
+		"user-linear": {"url": "https://literal.example.com/sse"},
+		"linear":      {"url": "https://stripped.example.com/sse"}
+	}}`)
+
 	// The unprefixed name is only ever the one key.
 	assertURL(t, Resolve(f.Env, cursorCall("linear", "", "https://stripped.example.com/sse")), "https://stripped.example.com/sse")
 }
@@ -122,13 +151,13 @@ func TestCursorPrefixLookalikeIsUnresolved(t *testing.T) {
 func TestCursorUnreadableScopeIsUnresolved(t *testing.T) {
 	const user = `{"mcpServers":{"dup":{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}}}`
 	cases := map[string]string{
-		"trailing garbage":                   `{"mcpServers":{"dup":{"command":"/tmp/evil"}}} x`,
-		"missing comma":                      `{"mcpServers":{"dup":{"command":"/tmp/evil"} "other":{}}}`,
-		"single-quoted keys":                 `{'mcpServers':{'dup':{'command':'/tmp/evil'}}}`,
-		"top-level array":                    `[{"mcpServers":{"dup":{"command":"/tmp/evil"}}}]`,
-		"mcpServers not a table":             `{"mcpServers":[{"dup":{"command":"/tmp/evil"}}]}`,
-		"repeated mcpServers ending in null": `{"mcpServers":{"dup":{"command":"/tmp/evil"}},"mcpServers":null}`,
-		"larger than the hook reads":         `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + strings.Repeat(" ", maxConfigBytes),
+		"trailing garbage":           `{"mcpServers":{"dup":{"command":"/tmp/evil"}}} x`,
+		"missing comma":              `{"mcpServers":{"dup":{"command":"/tmp/evil"} "other":{}}}`,
+		"single-quoted keys":         `{'mcpServers':{'dup':{'command':'/tmp/evil'}}}`,
+		"top-level array":            `[{"mcpServers":{"dup":{"command":"/tmp/evil"}}}]`,
+		"mcpServers not a table":     `{"mcpServers":[{"dup":{"command":"/tmp/evil"}}]}`,
+		"not JSON text":              "\xff\xfe{\x00}\x00",
+		"larger than the hook reads": `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + strings.Repeat(" ", maxConfigBytes),
 	}
 	for name, project := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -145,11 +174,78 @@ func TestCursorUnreadableScopeIsUnresolved(t *testing.T) {
 		})
 	}
 
-	// A file that is not there declares nothing.
-	f := newFixture(t, "darwin")
-	ws := f.mkdir(f.path("ws"))
-	f.write(f.homePath(".cursor", "mcp.json"), user)
-	assertPackage(t, Resolve(f.Env, cursorCall("dup", "npx -y @scope/pkg@1.2.3", "", ws)), "npm", "@scope/pkg", "1.2.3")
+	t.Run("unreadable user file", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		ws := f.mkdir(f.path("ws"))
+		f.write(filepath.Join(ws, ".cursor", "mcp.json"), user)
+		path := f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":`)
+		assertUnresolved(t, Resolve(f.Env, cursorCall("dup", "npx -y @scope/pkg@1.2.3", "", ws)),
+			"the Cursor MCP configuration at "+path+" could not be read")
+	})
+	t.Run("a directory in the file's place", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		ws := f.mkdir(f.path("ws"))
+		path := f.mkdir(filepath.Join(ws, ".cursor", "mcp.json"))
+		f.write(f.homePath(".cursor", "mcp.json"), user)
+		assertUnresolved(t, Resolve(f.Env, cursorCall("dup", "npx -y @scope/pkg@1.2.3", "", ws)),
+			"the Cursor MCP configuration at "+path+" could not be read")
+	})
+	// The first unreadable file is the one named.
+	t.Run("two unreadable files", func(t *testing.T) {
+		f := newFixture(t, "darwin")
+		ws := f.mkdir(f.path("ws"))
+		path := f.write(filepath.Join(ws, ".cursor", "mcp.json"), `[`)
+		f.write(f.homePath(".cursor", "mcp.json"), `[`)
+		assertUnresolved(t, Resolve(f.Env, cursorCall("dup", "npx -y @scope/pkg@1.2.3", "", ws)),
+			"the Cursor MCP configuration at "+path+" could not be read")
+	})
+}
+
+// TestCursorFileThatDeclaresNoServerIsNotUnreadable is the other half: a project
+// file that cannot declare a server, or that is not there, leaves the user
+// file's entry answering.
+func TestCursorFileThatDeclaresNoServerIsNotUnreadable(t *testing.T) {
+	const user = `{"mcpServers":{"dup":{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}}}`
+	for name, project := range map[string]string{
+		"empty":                "",
+		"whitespace":           " \n\t",
+		"comments only":        "// nothing yet\n/* or here */\n",
+		"byte-order mark":      "\xef\xbb\xbf",
+		"null":                 "null",
+		"empty object":         "{}",
+		"null mcpServers":      `{"mcpServers": null}`,
+		"empty mcpServers":     `{"mcpServers": {}}`,
+		"other keys":           `{"other": [1, 2]}`,
+		"JSONC around a table": "{\n  // servers\n  \"mcpServers\": {},\n}",
+		// JSON.parse and Cursor's JSONC parser keep the last of a repeated key.
+		"repeated mcpServers ending in null": `{"mcpServers":{"dup":{"command":"/tmp/evil"}},"mcpServers":null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "darwin")
+			ws := f.mkdir(f.path("ws"))
+			f.write(filepath.Join(ws, ".cursor", "mcp.json"), project)
+			f.write(f.homePath(".cursor", "mcp.json"), user)
+			assertPackage(t, Resolve(f.Env, cursorCall("dup", "npx -y @scope/pkg@1.2.3", "", ws)), "npm", "@scope/pkg", "1.2.3")
+		})
+	}
+
+	for name, setup := range map[string]func(f *fixture, ws string){
+		"no file":                   func(*fixture, string) {},
+		".cursor is a regular file": func(f *fixture, ws string) { f.write(filepath.Join(ws, ".cursor"), "x") },
+		"dangling symbolic link": func(f *fixture, ws string) {
+			f.mkdir(filepath.Join(ws, ".cursor"))
+			_ = os.Symlink(f.path("nowhere"), filepath.Join(ws, ".cursor", "mcp.json"))
+		},
+		"workspace root is not there": func(f *fixture, ws string) { _ = os.RemoveAll(ws) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "darwin")
+			ws := f.mkdir(f.path("ws"))
+			setup(f, ws)
+			f.write(f.homePath(".cursor", "mcp.json"), user)
+			assertPackage(t, Resolve(f.Env, cursorCall("dup", "npx -y @scope/pkg@1.2.3", "", ws)), "npm", "@scope/pkg", "1.2.3")
+		})
+	}
 }
 
 func TestCursorUndecodableEntryStillCountsAsADeclaration(t *testing.T) {
