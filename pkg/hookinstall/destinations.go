@@ -74,14 +74,22 @@ const (
 	// claudeUserSettingsRel is where the hooks were installed before they moved
 	// to managed settings. It stays as a retired destination so the old hooks are
 	// removed.
-	// cursorHooksWindows is fixed on drive C: as well. Cursor builds the path
-	// from the literal C:\ProgramData (read in the cursor-agent 2026.12.04
-	// code), and does not ask Windows where ProgramData is, so on a machine
-	// that keeps it elsewhere the known folder would hold hooks Cursor never
-	// reads.
-	cursorHooksWindows      = `C:\ProgramData\Cursor\hooks.json`
 	claudeUserSettingsRel   = ".claude/settings.json"
 	claudeUserSettingsLabel = "Claude Code (user settings)"
+)
+
+const (
+	// cursorHooksWindows is fixed on drive C:, like Claude Code's managed
+	// settings. Cursor builds the path from the literal C:\ProgramData (read in
+	// the cursor-agent 2026.12.04 code), and does not ask Windows where
+	// ProgramData is, so on a machine that keeps it elsewhere the known folder
+	// would hold hooks Cursor never reads.
+	cursorHooksWindows = `C:\ProgramData\Cursor\hooks.json`
+	// cursorHooksWindowsRetiredLabel names the file under the ProgramData known
+	// folder, where the hooks were installed before, on a machine where that is
+	// not C:\ProgramData. It is a retired destination there so that the old
+	// hooks are removed.
+	cursorHooksWindowsRetiredLabel = "Cursor (previous location)"
 )
 
 // Destinations returns the full, ordered set of managed destinations for goos:
@@ -103,7 +111,7 @@ func Destinations(goos string) []Destination {
 		}
 	case "windows":
 		pd := windowsProgramData()
-		return []Destination{
+		dests := []Destination{
 			{Agent: localagent.ClaudeCode, Label: localagent.ClaudeCode.DisplayName(), Scope: ScopeMachine, Format: FormatJSON, Abs: claudeManagedSettingsWindows},
 			{Agent: localagent.ClaudeCode, Label: claudeUserSettingsLabel, Scope: ScopeUser, Format: FormatJSON, Rel: claudeUserSettingsRel, Retired: true},
 			{Agent: localagent.Codex, Label: localagent.Codex.DisplayName(), Scope: ScopeMachine, Format: FormatTOML, Abs: winJoin(pd, "OpenAI", "Codex", "requirements.toml")},
@@ -112,6 +120,10 @@ func Destinations(goos string) []Destination {
 			{Agent: localagent.VSCode, Label: "VS Code settings", Scope: ScopeUser, Format: FormatJSONC, Rel: "AppData/Roaming/Code/User/settings.json"},
 			{Agent: localagent.Kiro, Label: localagent.Kiro.DisplayName(), Scope: ScopeUser, Format: FormatJSON, Rel: kiroHookRel},
 		}
+		if previous := winJoin(pd, "Cursor", "hooks.json"); !strings.EqualFold(previous, cursorHooksWindows) {
+			dests = append(dests, Destination{Agent: localagent.Cursor, Label: cursorHooksWindowsRetiredLabel, Scope: ScopeMachine, Format: FormatJSON, Abs: previous, Retired: true})
+		}
+		return dests
 	default:
 		return nil
 	}

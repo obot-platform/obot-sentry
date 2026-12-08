@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode"
@@ -181,8 +183,10 @@ func cursorMatches(ctx context.Context, scopes []scope, names []string, tr *trac
 		set, res := s.load(ctx)
 		if res != loadOK {
 			tr.miss(s.path, s.traceKey(""), res)
-			if res != loadAbsent && unreadable == "" {
-				unreadable = s.path
+			if res != loadAbsent {
+				// Nothing the remaining scopes hold can change the answer, and
+				// each of them is a file to read and parse.
+				return nil, s.path
 			}
 			continue
 		}
@@ -263,11 +267,14 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 	}
 
 	// What the row says ran is the first word Cursor reported, unless the
-	// entry's command has a ${…} reference. Cursor reports a command after
-	// expanding those, so its first word could then be the value of a variable,
-	// and the entry's own text is reported in its place.
+	// entry's command or an argument has a ${…} reference. Cursor reports a
+	// command after expanding those, so its first word could then be the value
+	// of a variable, and the entry's own first word is reported in its place.
 	ranAs := func(reported string) string {
-		if strings.Contains(command, "${") {
+		if reported == "" {
+			return "" // Cursor reported a URL: nothing ran.
+		}
+		if strings.Contains(command, "${") || slices.ContainsFunc(entry.Args, func(arg string) bool { return strings.Contains(arg, "${") }) {
 			return loggedExecutable(executableOf(command))
 		}
 		return loggedExecutable(reported)
@@ -668,8 +675,13 @@ func loggedExecutable(word string) string {
 }
 
 func cursorServerTable(data []byte) (set serverSet, res loadResult, why string) {
-	// lineOf turns an offset into the line an editor would show it on.
-	lineOf := func(offset int) int { return 1 + bytes.Count(data[:offset], []byte("\n")) }
+	// lineOf turns an offset into the line an editor would show it on: a line
+	// ends at a line feed, or at a carriage return that no line feed follows.
+	lineOf := func(offset int) int {
+		before := data[:offset]
+		crlf := bytes.Count(before, []byte("\r\n"))
+		return 1 + bytes.Count(before, []byte("\n")) + bytes.Count(before, []byte("\r")) - crlf
+	}
 
 	// The file is decoded here by a different parser from Cursor's, so text the
 	// two would read differently is not read at all.
@@ -692,14 +704,12 @@ func cursorServerTable(data []byte) (set serverSet, res loadResult, why string) 
 			if errors.Is(err, errJSONCTooDeep) {
 				return nil, loadUnusable, fmt.Sprintf("it is nested more than %d levels deep", maxJSONCDepth)
 			}
-			// The parser's own message gives a line and a column, and quotes at
-			// most the one character it stopped at.
-			return nil, loadUnusable, "it is not JSON, with or without comments: " + shownParseError(err)
+			return nil, loadUnusable, "it is not JSON, with or without comments: " + shownParseError(err, lineOf(len(data)))
 		}
 		return serverSet{}, loadOK, ""
 	}
 	if hasProtoKey(standard) {
-		return nil, loadUnusable, "it has a key named __proto__, or is nested too deeply to search for one"
+		return nil, loadUnusable, "it has a key named __proto__"
 	}
 	if jsonNull(standard) {
 		return serverSet{}, loadOK, ""
@@ -722,15 +732,24 @@ func cursorServerTable(data []byte) (set serverSet, res loadResult, why string) 
 	return set, loadOK, ""
 }
 
-// shownParseError is a JSONC parse error as it may be quoted in a reason: the
-// parser's position and complaint, bounded, and nothing else of the file.
-func shownParseError(err error) string {
-	msg := strings.TrimPrefix(err.Error(), "hujson: ")
-	if runes := []rune(msg); len(runes) > maxShownTextRunes {
-		msg = string(runes[:maxShownTextRunes]) + "…"
+// shownParseError is a JSONC parse error as it may be quoted in a reason: where
+// the parser stopped, and nothing of the file. The parser's own message quotes
+// the literal it could not read, which can be a whole string: an unquoted
+// token, or a key pasted with its line breaks.
+func shownParseError(err error, lines int) string {
+	m := parseErrorPosition.FindStringSubmatch(err.Error())
+	if m == nil {
+		return "the parser could not read it"
 	}
-	return msg
+	// The text is parsed with a line feed added, so a position past the last
+	// line is the end of the file.
+	if line, convErr := strconv.Atoi(m[1]); convErr == nil && line > lines {
+		return "the file ends before the JSON does"
+	}
+	return "the parser stopped at " + m[0]
 }
+
+var parseErrorPosition = regexp.MustCompile(`line (\d+), column \d+`)
 
 // cursorServerEntry decodes one mcp.json entry by exact key. Like decodeServers
 // it never drops a key: an entry that cannot be decoded is a configured server

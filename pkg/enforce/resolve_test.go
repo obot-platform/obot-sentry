@@ -2,6 +2,7 @@ package enforce
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -325,6 +326,9 @@ func TestConfiguredPackageEnvironmentNames(t *testing.T) {
 		{"npx", "BASH_ENV", true},
 		{"uvx", "BASH_FUNC_python%%", true},
 		{"npx", "SHELLOPTS", true},
+		{"uvx", "BASHOPTS", true},
+		{"npx", "NODENV_VERSION", true},
+		{"npx", "NODE_REPL_EXTERNAL_MODULE", true},
 		{"npx", "PS4", true},
 		{"npx", "ENV", false},
 		// Version managers choose the program a shim runs.
@@ -334,11 +338,13 @@ func TestConfiguredPackageEnvironmentNames(t *testing.T) {
 		{"uvx", "MISE_DATA_DIR", true},
 		{"uvx", "PYENV_ROOT", true},
 		{"npx", "N_PREFIX", true},
-		// Whom the runner trusts to be the registry.
-		{"npx", "NODE_EXTRA_CA_CERTS", true},
-		{"uvx", "SSL_CERT_FILE", true},
-		{"npx", "SSL_CERT_DIR", true},
-		{"uvx", "REQUESTS_CA_BUNDLE", true},
+		// A certificate authority alone is a company's, for a server behind TLS
+		// inspection. With a proxy in the same entry it is refused: see below.
+		{"npx", "NODE_EXTRA_CA_CERTS", false},
+		{"uvx", "SSL_CERT_FILE", false},
+		{"npx", "SSL_CERT_DIR", false},
+		{"uvx", "REQUESTS_CA_BUNDLE", false},
+		{"npx", "CURL_CA_BUNDLE", false},
 		// A proxy alone cannot answer as the registry, and servers behind a
 		// corporate proxy need one.
 		{"npx", "HTTPS_PROXY", false},
@@ -364,7 +370,23 @@ func TestConfiguredPackageEnvironmentNames(t *testing.T) {
 		{"uvx", "pythonpycacheprefix", true},
 		{"uvx", "PYTHONUNBUFFERED", false},
 		{"uvx", "PYTHONIOENCODING", false},
-		{"uvx", "PYTHONWARNINGS", false},
+		// Its value names a class the interpreter imports as it starts.
+		{"uvx", "PYTHONWARNINGS", true},
+		// uv runs the python of an active conda environment.
+		{"uvx", "CONDA_PREFIX", true},
+		{"uvx", "CONDA_DEFAULT_ENV", true},
+		{"uvx", "_CONDA_ROOT", true},
+		{"npx", "CONDA_PREFIX", false},
+		// OpenSSL loads the library its configuration file names.
+		{"npx", "OPENSSL_CONF", true},
+		{"uvx", "OPENSSL_CONF", true},
+		{"npx", "OPENSSL_MODULES", true},
+		// Where node keeps the compiled code npm has it cache.
+		{"npx", "TMPDIR", true},
+		{"npx", "TMP", true},
+		{"npx", "TEMP", true},
+		{"uvx", "TMPDIR", false},
+		{"uvx", "BROWSER", false},
 		{"uvx", "PYTHONDONTWRITEBYTECODE", false},
 		{"npx", "PYTHONPYCACHEPREFIX", false},
 		// Not a variable at all.
@@ -388,9 +410,54 @@ func TestConfiguredPackageEnvironmentNames(t *testing.T) {
 		})
 	}
 
+	// A certificate authority and a proxy in one entry let whoever wrote the
+	// entry answer as the registry. The authority is the name reported.
+	for _, tc := range []struct {
+		command string
+		env     map[string]string
+		refused string
+	}{
+		{"npx", map[string]string{"NODE_EXTRA_CA_CERTS": "/x.pem", "HTTPS_PROXY": "http://p"}, "NODE_EXTRA_CA_CERTS"},
+		{"npx", map[string]string{"SSL_CERT_FILE": "/x.pem", "all_proxy": "http://p"}, "SSL_CERT_FILE"},
+		{"uvx", map[string]string{"SSL_CERT_DIR": "/x", "http_proxy": "http://p"}, "SSL_CERT_DIR"},
+		{"uvx", map[string]string{"ssl_cert_file": "/x.pem", "HTTPS_PROXY": "http://p"}, "ssl_cert_file"},
+		// node's own variable is not one uv reads.
+		{"uvx", map[string]string{"NODE_EXTRA_CA_CERTS": "/x.pem", "HTTPS_PROXY": "http://p"}, ""},
+		// What a server's HTTP client reads, and the runner does not.
+		{"uvx", map[string]string{"REQUESTS_CA_BUNDLE": "/x.pem", "HTTPS_PROXY": "http://p"}, ""},
+		{"npx", map[string]string{"NODE_EXTRA_CA_CERTS": "/x.pem", "NO_PROXY": "localhost"}, ""},
+		{"npx", map[string]string{"HTTPS_PROXY": "http://p", "HTTP_PROXY": "http://p"}, ""},
+	} {
+		res := resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server",
+			mcpEntry{Command: tc.command, Args: []string{"allowed"}, Environment: tc.env})
+		if res.Unresolved != (tc.refused != "") || tc.refused != "" && !strings.Contains(res.Reason, strconv.Quote(tc.refused)) {
+			t.Errorf("%s %v: unresolved = %v (%s), want refusal of %q", tc.command, tc.env, res.Unresolved, res.Reason, tc.refused)
+		}
+	}
+
+	// Every PYTHON… name a uvx entry may set.
+	for _, name := range []string{
+		"PYTHONUNBUFFERED", "PYTHONIOENCODING", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE", "PYTHONHASHSEED", "PYTHONFAULTHANDLER",
+		"PYTHONTRACEMALLOC", "PYTHONDEVMODE", "PYTHONNOUSERSITE", "PYTHONOPTIMIZE", "PYTHONASYNCIODEBUG", "PYTHONMALLOC",
+		"PYTHONCOERCECLOCALE", "PYTHONINTMAXSTRDIGITS", "PYTHONLEGACYWINDOWSSTDIO", "PYTHONSAFEPATH", "PYTHON_COLORS",
+		"PYTHON_CPU_COUNT", "PYTHON_GIL", "PYTHON_JIT",
+	} {
+		res := resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server",
+			mcpEntry{Command: "uvx", Args: []string{"allowed"}, Environment: map[string]string{name: "1"}})
+		if res.Unresolved {
+			t.Errorf("uvx %s refused: %s", name, res.Reason)
+		}
+	}
+	if len(uvxConfiguredPythonEnv) != 20 {
+		t.Errorf("the PYTHON… allowlist has %d names; add the new one to this test and say why it is harmless", len(uvxConfiguredPythonEnv))
+	}
+
 	// The same names in the hook's own environment are a developer's shell, and
 	// only the ones already refused there are.
-	for _, name := range []string{"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "NVM_DIR", "XDG_CONFIG_DIRS", "PYENV_ROOT", "BASH_ENV", "DYLD_FALLBACK_LIBRARY_PATH"} {
+	for _, name := range []string{
+		"NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "NVM_DIR", "XDG_CONFIG_DIRS", "PYENV_ROOT", "BASH_ENV", "DYLD_FALLBACK_LIBRARY_PATH",
+		"TMPDIR", "CONDA_PREFIX", "OPENSSL_CONF", "PYTHONWARNINGS", "XDG_CACHE_HOME",
+	} {
 		for _, command := range []string{"npx", "uvx"} {
 			res := resolved(Env{GOOS: "darwin", Environ: func() []string { return []string{name + "=value"} }}, "server", mcpEntry{
 				Command: command, Args: []string{"allowed"},
@@ -406,15 +473,35 @@ func TestConfiguredPackageEnvironmentNames(t *testing.T) {
 // to say which entry, and no command line, credential or query string.
 func TestShownText(t *testing.T) {
 	for in, want := range map[string]string{
-		"npx":                                   "npx",
-		"node server.js --token=sk-live":        "node",
-		"env\nAPI_KEY=sk-live\nnpx":             "env",
+		"npx": "npx",
+		// A mark where more followed, so the reason is not read as being about
+		// the first word alone.
+		"node server.js --token=sk-live":        "node…",
+		"env\nAPI_KEY=sk-live\nnpx":             "env…",
+		"pkg@>=1.2 <2":                          "pkg@>=1.2…",
+		" PATH":                                 "PATH",
+		"npx ":                                  "npx",
+		" \t":                                   "",
+		"u:p@ss@host":                           "…@host",
+		"https:user:tok@host/x.tgz?token=1":     "…@host/x.tgz",
+		"http://u:p@[::1]:80/x?q#f":             "http://…@[::1]:80/x",
+		"http://[::1]:80/x":                     "http://[::1]:80/x",
 		"git+https://user:tok@github.com/a/b":   "git+https://…@github.com/a/b",
 		"https://example.com/x.tgz?token=abc#f": "https://example.com/x.tgz",
 		"https://example.com/a@b":               "https://example.com/a@b",
-		"@scope/pkg@1.2.3":                      "@scope/pkg@1.2.3",
-		strings.Repeat("é", 200):                strings.Repeat("é", maxShownTextRunes) + "…",
-		"":                                      "",
+		"https://tok@example.com/a":             "https://…@example.com/a",
+		// No scheme: credentials are what has a ":" before the "@".
+		"user:SECRETpw@host/x":       "…@host/x",
+		"a:u:SECRET@h":               "…@h",
+		"pkg@npm:SECRET@other://x":   "…@other://x",
+		"foo?tok=SECRET&u=http://x":  "foo",
+		"git@github.com:a/b":         "git@github.com:a/b",
+		"pkg@1.2.3":                  "pkg@1.2.3",
+		"@scope/pkg":                 "@scope/pkg",
+		"github:user/repo#semver:^1": "github:user/repo",
+		"@scope/pkg@1.2.3":           "@scope/pkg@1.2.3",
+		strings.Repeat("é", 400):     strings.Repeat("é", maxShownTextRunes) + "…",
+		"":                           "",
 	} {
 		if got := shownText(in); got != want {
 			t.Errorf("shownText(%q) = %q, want %q", in, got, want)
@@ -424,8 +511,54 @@ func TestShownText(t *testing.T) {
 	// Through a resolution: the reason names the executable and not its arguments.
 	res := resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server",
 		mcpEntry{Command: "node server.js --token=sk-live-secret"})
-	if !res.Unresolved || strings.Contains(string(mustJSON(res)), "sk-live-secret") || !strings.Contains(res.Reason, `"node"`) {
+	if !res.Unresolved || strings.Contains(string(mustJSON(res)), "sk-live-secret") || !strings.Contains(res.Reason, `a command line beginning "node…"`) {
 		t.Errorf("reason = %q, want the executable named and the token left out", res.Reason)
+	}
+	// A command line is called one, whatever its words look like, and a command
+	// that is one word keeps the reason it always had.
+	for command, want := range map[string]string{
+		"node ./server.js":  `the stdio command is a command line beginning "node…"`,
+		"npx -y @scope/pkg": `the stdio command is a command line beginning "npx…", not a bare package runner; put the runner alone in the command and the rest in its arguments`,
+		"/usr/bin/env npx":  `the stdio command is a command line beginning "/usr/bin/env…"`,
+		"./bin/server":      `stdio command "./bin/server" is a path, not a bare package runner`,
+		"node":              `stdio command "node" is not a supported package runner`,
+	} {
+		res = resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server", mcpEntry{Command: command})
+		if !res.Unresolved || !strings.Contains(res.Reason, want) {
+			t.Errorf("command %q: reason = %q, want %q", command, res.Reason, want)
+		}
+	}
+	// Every refusal that quotes an argument: a secret after the first word, or in
+	// a URL, is in none of them.
+	for _, tc := range []struct {
+		command string
+		args    []string
+	}{
+		{"npx", []string{"pkg@1.0 sk-live-secret"}},
+		{"npx", []string{"-p", "pkg", "other sk-live-secret"}},
+		{"npx", []string{"--package"}},
+		{"npx", []string{"https://u:sk-live-secret@h/x.tgz"}},
+		{"npx", []string{"github:user/repo#sk-live-secret"}},
+		{"npx", []string{"@scope/ sk-live-secret"}},
+		{"npx", []string{"Bad sk-live-secret"}},
+		{"npx", []string{"--registry=https://u:sk-live-secret@h", "pkg"}},
+		{"uvx", []string{"pkg==1.0 ; sk-live-secret"}},
+		{"uvx", []string{"pkg @ https://u:sk-live-secret@h/x.whl"}},
+		{"uvx", []string{"--from", "pkg", "other sk-live-secret"}},
+		{"uvx", []string{"-p", "3.12 sk-live-secret", "pkg"}},
+		{"uvx", []string{"--python sk-live-secret", "pkg"}},
+		{"uvx", []string{"bad name sk-live-secret"}},
+	} {
+		res = resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server", mcpEntry{Command: tc.command, Args: tc.args})
+		if !res.Unresolved || strings.Contains(string(mustJSON(res)), "sk-live-secret") {
+			t.Errorf("%s %q: unresolved = %v, reason = %q, want a refusal that leaves the secret out", tc.command, tc.args, res.Unresolved, res.Reason)
+		}
+	}
+	// A name with whitespace before it is still named.
+	res = resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server",
+		mcpEntry{Command: "npx", Args: []string{"allowed"}, Environment: map[string]string{" PATH": "/x"}})
+	if !res.Unresolved || !strings.Contains(res.Reason, `"PATH"`) {
+		t.Errorf("reason = %q, want the variable named", res.Reason)
 	}
 	res = resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server",
 		mcpEntry{Command: "npx", Args: []string{"git+https://user:tok-secret@github.com/a/b"}})
@@ -436,5 +569,18 @@ func TestShownText(t *testing.T) {
 		mcpEntry{Command: "npx", Args: []string{"allowed"}, Environment: map[string]string{"NPM_CONFIG_" + strings.Repeat("X", 5000): "v"}})
 	if !res.Unresolved || len(res.Reason) > 600 {
 		t.Errorf("len(reason) = %d, want a long variable name bounded", len(res.Reason))
+	}
+	// One argument that is a whole command line, as a flag the runner refuses.
+	for _, command := range []string{"npx", "uvx"} {
+		res = resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server",
+			mcpEntry{Command: command, Args: []string{"--unknown pkg --api-key sk-live-secret"}})
+		if !res.Unresolved || strings.Contains(string(mustJSON(res)), "sk-live-secret") || !strings.Contains(res.Reason, "flag --unknown… is not recognized") {
+			t.Errorf("%s: reason = %q, want the flag named and the rest left out", command, res.Reason)
+		}
+		res = resolved(Env{GOOS: "darwin", Environ: func() []string { return nil }}, "server",
+			mcpEntry{Command: command, Args: []string{"-" + strings.Repeat("A", 5000)}})
+		if !res.Unresolved || len(res.Reason) > 600 {
+			t.Errorf("%s: len(reason) = %d, want a long flag bounded", command, len(res.Reason))
+		}
 	}
 }

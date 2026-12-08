@@ -269,14 +269,17 @@ func TestCursorUnreadableScopeIsUnresolved(t *testing.T) {
 		assertUnresolved(t, Resolve(f.Env, cursorCall("dup", "npx -y @scope/pkg@1.2.3", "", ws)),
 			"the Cursor MCP configuration at "+path+" could not be read")
 	})
-	// The first unreadable file is the one named.
+	// The first unreadable file is the one named, and the last one read.
 	t.Run("two unreadable files", func(t *testing.T) {
 		f := newFixture(t, "darwin")
 		ws := f.mkdir(f.path("ws"))
 		path := f.write(filepath.Join(ws, ".cursor", "mcp.json"), `[`)
 		f.write(f.homePath(".cursor", "mcp.json"), `[`)
-		assertUnresolved(t, Resolve(f.Env, cursorCall("dup", "npx -y @scope/pkg@1.2.3", "", ws)),
-			"the Cursor MCP configuration at "+path+" could not be read")
+		res := Resolve(f.Env, cursorCall("dup", "npx -y @scope/pkg@1.2.3", "", ws))
+		assertUnresolved(t, res, "the Cursor MCP configuration at "+path+" could not be read")
+		if got := consultedPaths(res); !slices.Equal(got, []string{path}) {
+			t.Errorf("consulted %v, want reading to stop at the first unreadable file", got)
+		}
 	})
 }
 
@@ -621,14 +624,19 @@ func TestSharedJSONCLoaderLimitsNesting(t *testing.T) {
 func TestCursorUnreadableReasonSaysWhy(t *testing.T) {
 	const good = `{"mcpServers":{}}`
 	for name, tc := range map[string]struct{ content, why string }{
-		"separator":              {"{\n \"note\": \"a\u2028b\",\n \"mcpServers\": {}}", "(line 2 holds a Unicode line or paragraph separator, U+2028 or U+2029, which is invisible in most editors)"},
-		"carriage return":        {"{\n\n // x\r \"mcpServers\": {}}\n", "(the // comment on line 3 holds a carriage return that no line feed follows)"},
-		"__proto__":              {`{"__proto__": {}, "mcpServers": {}}`, "(it has a key named __proto__"},
-		"too deep":               {strings.Repeat("[", maxJSONCDepth+1), "(it is nested more than 10000 levels deep)"},
-		"syntax":                 {"{\n \"mcpServers\": {,}\n}", "(it is not JSON, with or without comments: line 2, column 17"},
-		"not an object":          {`["mcpServers"]`, "(it is not a JSON object)"},
-		"mcpServers not a table": {`{"mcpServers": 1}`, "(its mcpServers is not an object)"},
-		"too large":              {good + strings.Repeat(" ", cursorMCPConfigMaxBytes), "(it could not be opened, is not a file, or is larger than 1048576 bytes)"},
+		"separator":       {"{\n \"note\": \"a\u2028b\",\n \"mcpServers\": {}}", "(line 2 holds a Unicode line or paragraph separator, U+2028 or U+2029, which is invisible in most editors)"},
+		"carriage return": {"{\n\n // x\r \"mcpServers\": {}}\n", "(the // comment on line 3 holds a carriage return that no line feed follows)"},
+		"__proto__":       {`{"__proto__": {}, "mcpServers": {}}`, "(it has a key named __proto__)"},
+		// Lines are counted as an editor counts them, whatever ends them.
+		"separator, old Mac line endings":       {"{\r \"a\": 1,\r \"note\": \"a\u2028b\"}", "(line 3 holds a Unicode line or paragraph separator"},
+		"separator, Windows line endings":       {"{\r\n \"a\": 1,\r\n \"note\": \"a\u2028b\"}", "(line 3 holds a Unicode line or paragraph separator"},
+		"carriage return, old Mac line endings": {"{\r \"a\": 1, // x\r \"b\": 2}", "(the // comment on line 2 holds a carriage return that no line feed follows)"},
+		"cut short":                             {`{"mcpServers": {"srv": {"command": "npx"`, "(it is not JSON, with or without comments: the file ends before the JSON does)"},
+		"too deep":                              {strings.Repeat("[", maxJSONCDepth+1), "(it is nested more than 10000 levels deep)"},
+		"syntax":                                {"{\n \"mcpServers\": {,}\n}", "(it is not JSON, with or without comments: the parser stopped at line 2, column 17)"},
+		"not an object":                         {`["mcpServers"]`, "(it is not a JSON object)"},
+		"mcpServers not a table":                {`{"mcpServers": 1}`, "(its mcpServers is not an object)"},
+		"too large":                             {good + strings.Repeat(" ", cursorMCPConfigMaxBytes), "(it could not be opened, is not a file, or is larger than 1048576 bytes)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, "darwin")
@@ -638,14 +646,45 @@ func TestCursorUnreadableReasonSaysWhy(t *testing.T) {
 		})
 	}
 
+	// The size limit is exact, and a byte-order mark counts toward it.
+	const urlFile = `{"mcpServers":{"srv":{"url":"https://allowed.example.com/mcp"}}}`
+	for name, tc := range map[string]struct {
+		content string
+		read    bool
+	}{
+		"at the limit":             {urlFile + strings.Repeat(" ", cursorMCPConfigMaxBytes-len(urlFile)), true},
+		"one byte over":            {urlFile + strings.Repeat(" ", cursorMCPConfigMaxBytes-len(urlFile)+1), false},
+		"at the limit with a mark": {"\xef\xbb\xbf" + urlFile + strings.Repeat(" ", cursorMCPConfigMaxBytes-len(urlFile)-3), true},
+		"over it with a mark":      {"\xef\xbb\xbf" + urlFile + strings.Repeat(" ", cursorMCPConfigMaxBytes-len(urlFile)-2), false},
+	} {
+		fb := newFixture(t, "darwin")
+		fb.write(fb.homePath(".cursor", "mcp.json"), tc.content)
+		res := Resolve(fb.Env, cursorCall("srv", "", "https://allowed.example.com/mcp"))
+		if res.Unresolved == tc.read {
+			t.Errorf("%s: unresolved = %v (%s), want read = %v", name, res.Unresolved, res.Reason, tc.read)
+		}
+	}
+
 	// Just inside the size limit is read. A syntax error's detail quotes at most
 	// the character the parser stopped at, and nothing else of the file.
 	f := newFixture(t, "darwin")
 	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"url":"https://allowed.example.com/mcp"}}}`+strings.Repeat(" ", cursorMCPConfigMaxBytes-100))
 	assertURL(t, Resolve(f.Env, cursorCall("srv", "", "https://allowed.example.com/mcp")), "https://allowed.example.com/mcp")
-	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"env":{"TOKEN":"sk-live-secret"} "command":"npx"}}}`)
-	res := Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", ""))
-	if !res.Unresolved || strings.Contains(res.Reason, "sk-live-secret") {
-		t.Errorf("reason = %q, want a syntax error reported without the file's text", res.Reason)
+	// The parser's message quotes the literal it stopped at, which can be a whole
+	// value: an unquoted token, a string with a bad escape, a key pasted with its
+	// line breaks. None of it is in the reason.
+	for name, content := range map[string]string{
+		"missing comma":  `{"mcpServers":{"srv":{"env":{"TOKEN":"sk-live-secret"} "command":"npx"}}}`,
+		"unquoted value": `{"mcpServers":{"srv":{"env":{"TOKEN":sk-live-secret}}}}`,
+		"bad escape":     `{"mcpServers":{"srv":{"env":{"TOKEN":"sk-live-secret\q"}}}}`,
+		"raw line break": "{\"mcpServers\":{\"srv\":{\"env\":{\"KEY\":\"-----BEGIN sk-live-secret\nMIIE\"}}}}",
+		"raw tab":        "{\"mcpServers\":{\"srv\":{\"args\":[\"--token\tsk-live-secret\"]}}}",
+		"Windows path":   `{"mcpServers":{"srv":{"command":"C:\Users\sk-live-secret\x.exe"}}}`,
+	} {
+		f.write(f.homePath(".cursor", "mcp.json"), content)
+		res := Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", ""))
+		if !res.Unresolved || strings.Contains(res.Reason, "sk-live-secret") || !strings.Contains(res.Reason, "the parser stopped at line ") {
+			t.Errorf("%s: reason = %q, want only where the parser stopped", name, res.Reason)
+		}
 	}
 }

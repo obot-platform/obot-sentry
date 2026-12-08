@@ -42,12 +42,6 @@ var commonConfiguredPackageEnv = map[string]struct{}{
 	"BASHOPTS":  {},
 	"PS4":       {},
 	"N_PREFIX":  {}, // where the n version manager finds node
-	// Certificate authorities the runner trusts for the registry. With one of
-	// these and a proxy, another server can answer as the registry.
-	"SSL_CERT_FILE":      {},
-	"SSL_CERT_DIR":       {},
-	"REQUESTS_CA_BUNDLE": {},
-	"CURL_CA_BUNDLE":     {},
 	// Not a variable. An agent written in JavaScript that copies its
 	// configured env by assignment makes the value the prototype of the
 	// environment it passes on, and every name in it a variable. Names are
@@ -61,16 +55,51 @@ var commonConfiguredPackageEnv = map[string]struct{}{
 // and uvx and choose the program that really runs.
 var commonConfiguredPackageEnvPrefixes = []string{
 	"DYLD_", "BASH_FUNC_", "ASDF_", "MISE_", "VOLTA_", "NVM_", "NODENV_", "PYENV_",
+	// OpenSSL reads a configuration file named by OPENSSL_CONF, and loads the
+	// library a provider section of it names. Run with npx 11 and uvx 0.13: a
+	// library named that way was loaded into the runner and into the server.
+	"OPENSSL_",
 }
 
 // npxConfiguredPackageEnv are refused in a configured npx entry only. Like
 // NODE_OPTIONS they change what node loads or whom it trusts, but a developer's
 // own shell sets them for ordinary reasons, so an inherited one is left alone.
 var npxConfiguredPackageEnv = map[string]struct{}{
-	"NODE_EXTRA_CA_CERTS":       {}, // adds certificate authorities node trusts
 	"NODE_COMPILE_CACHE":        {}, // a directory of compiled code node loads in place of source
 	"NODE_REPL_EXTERNAL_MODULE": {},
+	// npm turns node's compile cache on, and with no NODE_COMPILE_CACHE node
+	// keeps it under the temporary directory. So these name the same directory
+	// of compiled code by another route. Run with npx 11 on node 24: the cache
+	// was created under TMPDIR, and a forged entry in such a cache ran in place
+	// of the module's source.
+	"TMPDIR": {},
+	"TMP":    {},
+	"TEMP":   {},
 }
+
+// Certificate authorities a runner trusts for the registry, and the proxies it
+// reaches the registry through. Either alone is ordinary on a managed network:
+// an entry names the company's authority so that a server works behind TLS
+// inspection, or the company's proxy. Together, in one entry, they let whoever
+// wrote the entry answer as the registry, so that pair is what is refused.
+// The variables that only a server's own HTTP client reads, such as
+// REQUESTS_CA_BUNDLE, are not here: the runners do not read them.
+var (
+	npxCertificateAuthorityEnv = map[string]struct{}{
+		"NODE_EXTRA_CA_CERTS": {},
+		"SSL_CERT_FILE":       {},
+		"SSL_CERT_DIR":        {},
+	}
+	uvxCertificateAuthorityEnv = map[string]struct{}{
+		"SSL_CERT_FILE": {},
+		"SSL_CERT_DIR":  {},
+	}
+	registryProxyEnv = map[string]struct{}{
+		"HTTP_PROXY":  {},
+		"HTTPS_PROXY": {},
+		"ALL_PROXY":   {},
+	}
+)
 
 // uvxConfiguredPythonEnv are the PYTHON… variables a configured uvx entry may
 // set: ones that change how the interpreter reports or buffers, not what it
@@ -78,27 +107,34 @@ var npxConfiguredPackageEnv = map[string]struct{}{
 // adding ones that name code or places to load it from. Run with uvx 0.13:
 // PYTHONPYCACHEPREFIX reached the tool's interpreter, which then reads compiled
 // modules from that directory.
+//
+// PYTHONWARNINGS is not here, though "ignore" is a common value. Its value
+// names a warning category, which the interpreter imports as it starts, and
+// importing a standard-library module can do anything that module does: run
+// with uvx 0.13, a category in antigravity opened a web browser, which is
+// whatever program BROWSER names. Only names are read here, so a harmless value
+// cannot be told from that one.
 var uvxConfiguredPythonEnv = map[string]struct{}{
-	"PYTHONUNBUFFERED":        {},
-	"PYTHONIOENCODING":        {},
-	"PYTHONUTF8":              {},
-	"PYTHONDONTWRITEBYTECODE": {},
-	"PYTHONHASHSEED":          {},
-	"PYTHONFAULTHANDLER":      {},
-	"PYTHONTRACEMALLOC":       {},
-	"PYTHONDEVMODE":           {},
-	"PYTHONNOUSERSITE":        {},
-	"PYTHONOPTIMIZE":          {},
-	"PYTHONWARNINGS":          {},
-	"PYTHONASYNCIODEBUG":      {},
-	"PYTHONMALLOC":            {},
-	"PYTHONCOERCECLOCALE":     {},
-	"PYTHONINTMAXSTRDIGITS":   {},
-	"PYTHONSAFEPATH":          {},
-	"PYTHON_COLORS":           {},
-	"PYTHON_CPU_COUNT":        {},
-	"PYTHON_GIL":              {},
-	"PYTHON_JIT":              {},
+	"PYTHONUNBUFFERED":         {},
+	"PYTHONIOENCODING":         {},
+	"PYTHONUTF8":               {},
+	"PYTHONDONTWRITEBYTECODE":  {},
+	"PYTHONHASHSEED":           {},
+	"PYTHONFAULTHANDLER":       {},
+	"PYTHONTRACEMALLOC":        {},
+	"PYTHONDEVMODE":            {},
+	"PYTHONNOUSERSITE":         {},
+	"PYTHONOPTIMIZE":           {},
+	"PYTHONASYNCIODEBUG":       {},
+	"PYTHONMALLOC":             {},
+	"PYTHONCOERCECLOCALE":      {},
+	"PYTHONINTMAXSTRDIGITS":    {},
+	"PYTHONLEGACYWINDOWSSTDIO": {},
+	"PYTHONSAFEPATH":           {},
+	"PYTHON_COLORS":            {},
+	"PYTHON_CPU_COUNT":         {},
+	"PYTHON_GIL":               {},
+	"PYTHON_JIT":               {},
 }
 
 var commonInheritedPackageEnv = map[string]struct{}{
@@ -157,6 +193,25 @@ func unsafeConfiguredPackageEnv(run runner, env map[string]string) (string, bool
 		if packageEnvAffectsIdentity(run, name, true) {
 			return name, true
 		}
+	}
+	// A certificate authority and a proxy in the same entry.
+	authorities := npxCertificateAuthorityEnv
+	if run == runnerUVX {
+		authorities = uvxCertificateAuthorityEnv
+	}
+	var authority string
+	proxied := false
+	for _, name := range names {
+		upper := strings.ToUpper(strings.TrimSpace(name))
+		if _, ok := authorities[upper]; ok && authority == "" {
+			authority = name
+		}
+		if _, ok := registryProxyEnv[upper]; ok {
+			proxied = true
+		}
+	}
+	if authority != "" && proxied {
+		return authority, true
 	}
 	return "", false
 }
@@ -245,6 +300,12 @@ func packageEnvAffectsIdentity(run runner, name string, configured bool) bool {
 			if strings.HasPrefix(name, "XDG_") {
 				return true
 			}
+			// uv looks for an interpreter in an active conda environment. Run
+			// with uvx 0.13: with CONDA_PREFIX and CONDA_DEFAULT_ENV set it ran
+			// the python under that prefix.
+			if strings.HasPrefix(name, "CONDA_") || strings.HasPrefix(name, "_CONDA_") {
+				return true
+			}
 			return strings.HasPrefix(name, "UV_")
 		}
 		_, ok := uvxInheritedConfigEnv[name]
@@ -265,6 +326,11 @@ func parseRunner(command string, goos string) (runner, error) {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return 0, fmt.Errorf("the MCP server entry has no command")
+	}
+	if strings.ContainsFunc(command, unicode.IsSpace) {
+		// A whole command line in the command field. Which of its words is a path
+		// or a runner is not the point: the runner has to stand alone.
+		return 0, fmt.Errorf("the stdio command is a command line beginning %q, not a bare package runner; put the runner alone in the command and the rest in its arguments", shownText(command))
 	}
 	if strings.ContainsAny(command, `/\`) {
 		return 0, fmt.Errorf("stdio command %q is a path, not a bare package runner", shownText(command))
@@ -453,7 +519,7 @@ func npxSpec(args []string) (packageInvocation, error) {
 				return packageInvocation{}, fmt.Errorf("npx was given more than one --package spec, so the MCP server is ambiguous")
 			}
 			if i+1 >= len(args) {
-				return packageInvocation{}, fmt.Errorf("npx flag %s has no value", arg)
+				return packageInvocation{}, fmt.Errorf("npx flag %s has no value", shownText(arg))
 			}
 			inv.viaFlag, inv.spec = true, args[i+1]
 			i++
@@ -555,7 +621,7 @@ func uvxSpec(args []string) (packageInvocation, error) {
 		default:
 			if _, ok := uvxPythonFlags[arg]; ok {
 				if i+1 >= len(args) {
-					return packageInvocation{}, fmt.Errorf("uvx flag %s has no value", arg)
+					return packageInvocation{}, fmt.Errorf("uvx flag %s has no value", shownText(arg))
 				}
 				if err := validPythonRequest(arg, args[i+1]); err != nil {
 					return packageInvocation{}, err
@@ -619,14 +685,14 @@ func rejectFlag(command, arg string, allowed map[string]struct{}, rejected map[s
 	}
 	name, _, hasValue := strings.Cut(arg, "=")
 	if reason, ok := rejected[name]; ok {
-		return fmt.Errorf("%s flag %s is not allowed: it %s", command, name, reason)
+		return fmt.Errorf("%s flag %s is not allowed: it %s", command, shownText(name), reason)
 	}
 	if hasValue {
 		if _, ok := allowed[name]; ok {
-			return fmt.Errorf("%s flag %s does not take a value", command, name)
+			return fmt.Errorf("%s flag %s does not take a value", command, shownText(name))
 		}
 	}
-	return fmt.Errorf("%s flag %s is not recognized, so the MCP server cannot be identified", command, name)
+	return fmt.Errorf("%s flag %s is not recognized, so the MCP server cannot be identified", command, shownText(name))
 }
 
 // rejectedSpecPrefixes are spec forms that name something other than a registry
@@ -847,33 +913,53 @@ func validPyPIName(name string) error {
 }
 
 // maxShownTextRunes bounds a piece of configuration quoted in a reason.
-const maxShownTextRunes = 128
+const maxShownTextRunes = 256
 
 // shownText prepares a piece of an MCP entry for quoting in a reason, which is
 // sent to Obot. It is there to say which entry or which spec was refused, so
 // it keeps the first word, drops what a URL carries after its path and the
-// credentials before its host, and is bounded. A command line, a token in a
-// git URL or a megabyte of name tells an administrator nothing more.
+// credentials before its host, and is bounded, with "…" where it left something
+// out. A command line, a token in a git URL or a megabyte of name tells an
+// administrator nothing more.
 func shownText(s string) string {
+	// The first word, with a mark when more followed it, so that a reason about
+	// "pkg@>=1.2…" is not read as being about "pkg@>=1.2".
+	s = strings.TrimLeftFunc(s, unicode.IsSpace)
+	cut := false
 	if i := strings.IndexFunc(s, unicode.IsSpace); i >= 0 {
+		s, cut = s[:i], strings.TrimSpace(s[i:]) != ""
+	}
+	// What follows "?" or "#" is a query or a fragment, wherever it is.
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
 		s = s[:i]
 	}
+	// Credentials come before the last "@" of the part that names a host. After
+	// a scheme, that part runs to the next "/", and anything before its "@" is
+	// one. With no scheme, or before one, it runs to the first "/", and only
+	// text with a ":" in it is, which leaves "@scope/pkg", "pkg@1.2.3" and
+	// "git@host:path" alone.
+	head := s
+	if slash := strings.Index(s, "/"); slash >= 0 {
+		head = s[:slash]
+	}
+	if at := strings.LastIndex(head, "@"); at > 0 && strings.Contains(head[:at], ":") {
+		s = "…" + s[at:]
+	}
 	if scheme := strings.Index(s, "://"); scheme >= 0 {
-		rest := s[scheme+3:]
-		if end := strings.IndexAny(rest, "?#"); end >= 0 {
-			rest = rest[:end]
-		}
-		host := rest
-		if slash := strings.Index(rest, "/"); slash >= 0 {
-			host = rest[:slash]
+		start := scheme + 3
+		host := s[start:]
+		if slash := strings.Index(host, "/"); slash >= 0 {
+			host = host[:slash]
 		}
 		if at := strings.LastIndex(host, "@"); at >= 0 {
-			rest = "…@" + rest[at+1:]
+			s = s[:start] + "…" + s[start+at:]
 		}
-		s = s[:scheme+3] + rest
 	}
 	if runes := []rune(s); len(runes) > maxShownTextRunes {
-		s = string(runes[:maxShownTextRunes]) + "…"
+		return string(runes[:maxShownTextRunes]) + "…"
+	}
+	if cut {
+		s += "…"
 	}
 	return s
 }

@@ -302,6 +302,22 @@ func TestCursorRunnerWordsAreExact(t *testing.T) {
 	if !res.Unresolved || res.Identity.Command != "${env:SECRET_BIN}" || strings.Contains(string(mustJSON(res)), "sk-live-secret-value") {
 		t.Errorf("Identity.Command = %q (%s), want the entry's unexpanded text", res.Identity.Command, res.Reason)
 	}
+	// A "$" that is not a reference is not one Cursor expands.
+	res = resolve(t, `{"command": "$HOME/bin/server"}`, "/Users/dev/bin/server")
+	if res.Identity.Command != "/Users/dev/bin/server" {
+		t.Errorf("Identity.Command = %q, want what Cursor ran", res.Identity.Command)
+	}
+	// Cursor reported a URL, so nothing ran, whatever the entry's command says.
+	fu := newFixture(t, "darwin")
+	fu.write(fu.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"command": "${env:BIN}", "url": "https://a.example.com/mcp"}}}`)
+	if res = Resolve(fu.Env, cursorCall("srv", "", "https://b.example.com/mcp")); !res.Unresolved || res.Identity.Command != "" {
+		t.Errorf("Identity.Command = %q (%s), want none for a reported URL", res.Identity.Command, res.Reason)
+	}
+	// The reference may be in an argument, with no command for it to follow.
+	res = resolve(t, `{"command": " ", "args": ["${env:TOKEN}", "x"]}`, " sk-live-secret-value x")
+	if !res.Unresolved || strings.Contains(string(mustJSON(res)), "sk-live-secret-value") {
+		t.Errorf("Identity.Command = %q (%s), want nothing of the expanded argument", res.Identity.Command, res.Reason)
+	}
 	res = resolve(t, `{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}`, "sk-live-secret-value x")
 	if res.Identity.Command != "sk-live-secret-value" {
 		t.Errorf("Identity.Command = %q, want what Cursor ran when the entry has no reference to expand", res.Identity.Command)

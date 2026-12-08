@@ -2,6 +2,8 @@ package hookinstall
 
 import (
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/obot-platform/obot-sentry/pkg/localagent"
@@ -48,10 +50,11 @@ func TestDestinationsModel(t *testing.T) {
 		assertDestinations(t, dests, want)
 	})
 	t.Run("windows", func(t *testing.T) {
-		t.Setenv("ProgramData", `C:\ProgramData`)
 		// Claude Code's managed settings do not follow a relocated Program Files.
 		t.Setenv("ProgramFiles", `D:\Program Files`)
 		// Nor Cursor's hooks a relocated ProgramData: Cursor reads C:\ProgramData.
+		// Off Windows this models such a machine; on Windows the known folder
+		// answers, whatever the variable says.
 		t.Setenv("ProgramData", `D:\ProgramData`)
 		programData := windowsProgramData()
 		dests := Destinations("windows")
@@ -63,6 +66,13 @@ func TestDestinationsModel(t *testing.T) {
 			{Agent: localagent.Cursor, Label: "Cursor", Scope: ScopeMachine, Format: FormatJSON, Abs: `C:\ProgramData\Cursor\hooks.json`},
 			{Agent: localagent.VSCode, Label: "VS Code settings", Scope: ScopeUser, Format: FormatJSONC, Rel: "AppData/Roaming/Code/User/settings.json"},
 			{Agent: localagent.Kiro, Label: "Kiro", Scope: ScopeUser, Format: FormatJSON, Rel: ".kiro/hooks/obot-sentry.json"},
+		}
+		// Where ProgramData is not C:\ProgramData, the file the hooks used to be
+		// installed in is still visited, to remove them.
+		if previous := winJoin(programData, "Cursor", "hooks.json"); !strings.EqualFold(previous, `C:\ProgramData\Cursor\hooks.json`) {
+			want = append(want, Destination{Agent: localagent.Cursor, Label: "Cursor (previous location)", Scope: ScopeMachine, Format: FormatJSON, Abs: previous, Retired: true})
+		} else if runtime.GOOS != "windows" {
+			t.Fatal("the model did not relocate ProgramData")
 		}
 		assertDestinations(t, dests, want)
 	})
