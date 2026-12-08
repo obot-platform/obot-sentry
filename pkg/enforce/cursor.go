@@ -50,7 +50,14 @@ const cursorExtensionPrefix = "extension-"
 // The payload carries no environment, so the entry remains the only place the
 // environment checks can look. Two changes to an entry after its server starts
 // are therefore not caught: an env that was removed, and a package argument
-// that hid a space (see resolvedCursor). docs/enforcement.md records both.
+// that hid a space (see resolvedCursor).
+//
+// One source of a second server is not refused, because nothing the hook is
+// given marks it: a client of cursor-agent acp passes its own servers when it
+// opens a session, and one of them replaces an mcp.json server of the same
+// name. Probed on cursor-agent 2026.12.04: such a server repeated an entry's
+// npx command with its own NODE_OPTIONS, the payload agreed with the entry, and
+// the call resolved as the package. docs/enforcement.md records all three.
 func resolveCursor(ctx context.Context, loader *configLoader, env Env, req ResolveRequest, displayName string, tr *tracer) Resolution {
 	// No form: Cursor's beforeMCPExecution reports the configuration key verbatim,
 	// so only an exact match means anything. Probed on Cursor 3.13.25 against nine

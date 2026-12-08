@@ -79,6 +79,14 @@ Cursor reports a stdio server's command and arguments joined by spaces, so the h
 
 This needs the entry to change while the server keeps running. The check does catch a running server whose entry is rewritten to a URL, to another package or version, or from a local program to a package.
 
+### Known limitation: servers passed to `cursor-agent acp`
+
+A program that drives Cursor through the Agent Client Protocol (`cursor-agent acp`) can pass its own MCP servers when it opens a session. It chooses each server's name, command, `env`, and start folder. A session server replaces a server of the same name from `mcp.json`. The hook can't read session servers, and the payload does not mark them.
+
+So a session server can take the name of an allowlisted package entry in `~/.cursor/mcp.json`, repeat its command, and add its own `env`. The hook sees a report that agrees with the entry and identifies the call as the package. In testing with cursor-agent 2026.12.04, a session server ran this way with a `NODE_OPTIONS` that the entry did not have.
+
+A session server whose name is not in `mcp.json` is unidentified. In ACP mode Cursor reported a folder under `~/.cursor/projects` as the workspace root, so the hook did not read the project's `mcp.json`, and only the user file's entries were exposed this way.
+
 ### Known limitation: an `env` or `cwd` removed after the server starts
 
 The hook reads `env`, `envFile`, and `cwd` when a tool is called, not when the server starts. If one is removed from an entry after Cursor starts the server, the hook sees the entry without it. In testing, the Cursor IDE restarted a server when its entry changed, and the `cursor-agent` CLI kept the running server for the rest of the session.
