@@ -951,6 +951,7 @@ func shownText(s string) string {
 			s = s[:start] + "…" + s[start+at:]
 		}
 	}
+	s = redactedAcrossParts(s)
 	// Anywhere else, "name:secret@" within one part of a path is one. The parts
 	// are taken apart at "/" and "\\" and put back as they were.
 	var out strings.Builder
@@ -970,6 +971,42 @@ func shownText(s string) string {
 	}
 	if cut {
 		s += "…"
+	}
+	return s
+}
+
+// redactedAcrossParts handles a secret that itself holds a "/" or "\\", as in
+// "user:pa/ss@host": a part with "name:" in it and no "@" after, followed by a
+// later part with the "@". Everything from that part to the "@" is replaced.
+// A spec protocol, a port number, a URL scheme and a drive letter are not the
+// start of one, so "github:user/repo", "host:8080/a@b", "https://h/a@b" and
+// "C:\\Users\\me@corp" are left alone. Other text that fits the shape is
+// replaced too: what is lost then is detail in a reason.
+func redactedAcrossParts(s string) string {
+	start := 0
+	for start < len(s) {
+		end := len(s)
+		if i := strings.IndexAny(s[start:], `/\`); i >= 0 {
+			end = start + i
+		}
+		part := s[start:end]
+		colon := strings.Index(part, ":")
+		if colon >= 0 && !strings.Contains(part[colon:], "@") && end < len(s) {
+			prefix, secret := part[:colon], part[colon+1:]
+			if i := strings.LastIndex(prefix, "@"); i >= 0 {
+				prefix = prefix[i+1:]
+			}
+			_, protocol := specProtocols[strings.ToLower(prefix)]
+			port := secret != "" && strings.Trim(secret, "0123456789") == ""
+			// "C:" before a slash, or "https:" before two.
+			opener := secret == "" && (len(prefix) == 1 || strings.HasPrefix(s[end:], "//"))
+			if !protocol && !port && !opener {
+				if at := strings.Index(s[end:], "@"); at >= 0 {
+					return s[:start] + "…" + s[end+at:]
+				}
+			}
+		}
+		start = end + 1
 	}
 	return s
 }
