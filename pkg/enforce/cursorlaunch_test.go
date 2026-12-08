@@ -1,6 +1,7 @@
 package enforce
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -225,7 +226,11 @@ func TestCursorRunnerWordsAreExact(t *testing.T) {
 			// The payload-free diagnostic refuses what the hook refuses.
 			f := newFixture(t, "darwin")
 			f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":`+entry+`}}`)
-			assertUnresolved(t, Resolve(f.Env, cursorReq("srv")), "whitespace around the package runner's name")
+			res := Resolve(f.Env, cursorReq("srv"))
+			assertUnresolved(t, res, "whitespace around the package runner's name")
+			if res.Identity.Command != "npx" {
+				t.Errorf("Identity.Command = %q, want the bare executable", res.Identity.Command)
+			}
 		})
 		t.Run("entry command with "+name, func(t *testing.T) {
 			var command string
@@ -242,6 +247,12 @@ func TestCursorRunnerWordsAreExact(t *testing.T) {
 	t.Run("entry argument with whitespace", func(t *testing.T) {
 		res := resolve(t, `{"command": "npx", "args": ["-y", " @scope/pkg@1.2.3"]}`, "npx -y  @scope/pkg@1.2.3")
 		assertUnresolved(t, res, "argument that decides what runs contains whitespace")
+		// The diagnostic refuses the same entries without a report.
+		for _, args := range []string{`[" -y", "@scope/pkg@1.2.3"]`, `["-y", "@scope/pkg@1.2.3 "]`, `["-y", "@scope/pkg@1.2.3\n"]`} {
+			f := newFixture(t, "darwin")
+			f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"command": "npx", "args": `+args+`}}}`)
+			assertUnresolved(t, Resolve(f.Env, cursorReq("srv")), "argument that decides what runs contains whitespace")
+		}
 	})
 
 	for name, command := range map[string]string{
@@ -591,14 +602,40 @@ func TestCursorPayloadThatDoesNotReportTheLaunch(t *testing.T) {
 
 // TestCursorEntryURLIsUsedAsWritten covers a url with whitespace around it.
 // Cursor reports it as written, so neither the report nor the entry is trimmed
-// into agreement with a clean URL.
+// into agreement with a clean URL, and the payload-free diagnostic reads the
+// entry as the hook does.
 func TestCursorEntryURLIsUsedAsWritten(t *testing.T) {
 	f := newFixture(t, "darwin")
-	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"url": " `+cursorAllowedURL+` "}}}`)
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{
+		"both":     {"url": " `+cursorAllowedURL+` "},
+		"trailing": {"url": "`+cursorAllowedURL+` "}
+	}}`)
 
-	assertUnresolved(t, Resolve(f.Env, cursorCall("srv", "", " "+cursorAllowedURL+" ")), "reported an invalid URL")
-	assertUnresolved(t, Resolve(f.Env, cursorCall("srv", "", cursorAllowedURL)), "that its configuration entry does not declare")
-	assertUnresolved(t, Resolve(f.Env, cursorReq("srv")), "has an invalid URL")
+	// A leading space is not a URL at all.
+	assertUnresolved(t, Resolve(f.Env, cursorCall("both", "", " "+cursorAllowedURL+" ")), "reported an invalid URL")
+	assertUnresolved(t, Resolve(f.Env, cursorCall("both", "", cursorAllowedURL)), "that its configuration entry does not declare")
+	assertUnresolved(t, Resolve(f.Env, cursorReq("both")), "has an invalid URL")
+
+	// A trailing one is part of the path, with or without a report, and so is
+	// not the clean URL.
+	const spaced = cursorAllowedURL + "%20"
+	assertURL(t, Resolve(f.Env, cursorCall("trailing", "", cursorAllowedURL+" ")), spaced)
+	assertURL(t, Resolve(f.Env, cursorReq("trailing")), spaced)
+	assertUnresolved(t, Resolve(f.Env, cursorCall("trailing", "", cursorAllowedURL)), "that its configuration entry does not declare")
+}
+
+// TestCursorCancelledCallKeepsTheNameAsSent covers the name reported for a call
+// whose resolution was cancelled: untrimmed, like every other Cursor name.
+func TestCursorCancelledCallKeepsTheNameAsSent(t *testing.T) {
+	f := newFixture(t, "darwin")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	res := ResolveContext(ctx, f.Env, cursorCall(" srv ", "", cursorAllowedURL))
+	assertUnresolved(t, res, "resolution was cancelled")
+	if res.ServerName != " srv " {
+		t.Errorf("ServerName = %q, want the name as sent", res.ServerName)
+	}
 }
 
 func TestCursorContradictoryLaunch(t *testing.T) {

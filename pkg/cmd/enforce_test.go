@@ -521,10 +521,13 @@ func TestEnforceResolveChecksACursorLaunch(t *testing.T) {
 			t.Errorf("%v: err = %v, want %q in:\n%s", tc.args, err, tc.want, stdout)
 		}
 	}
-	// A relative --cwd is a directory to resolve against, not a root Cursor sent.
+	// A relative --cwd is a directory to resolve against, not a root Cursor sent,
+	// and the project file under it is read.
+	project := filepath.Join(home, "project")
+	writeFixtureFile(t, filepath.Join(project, ".cursor", "mcp.json"), `{"mcpServers":{"projectonly": {"url": "https://project.example.com/mcp"}}}`)
 	t.Chdir(home)
 	if stdout, _, err := runCommand(t, enforceRoot(t, mdmconfig.Config{}),
-		"enforce", "resolve", "--agent", "cursor", "--cwd", ".", "--server", "pkg"); err != nil || !strings.Contains(stdout, "resolved: npm / @scope/pkg / 1.2.3") {
+		"enforce", "resolve", "--agent", "cursor", "--cwd", "project", "--server", "projectonly"); err != nil || !strings.Contains(stdout, "resolved: https://project.example.com/mcp") {
 		t.Errorf("relative --cwd: err = %v\n%s", err, stdout)
 	}
 

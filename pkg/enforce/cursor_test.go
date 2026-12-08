@@ -194,10 +194,16 @@ func TestCursorUnreadableScopeIsUnresolved(t *testing.T) {
 		// Cursor's parser ends a // comment at a lone carriage return, and the
 		// hook's only at a line feed, so the hook would read these as declaring no
 		// "dup" where Cursor reads one.
-		"document hidden behind a comment": "//x\r" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}`,
-		"document hidden before a null":    "//x\r" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + "\nnull",
-		"line separator in a comment":      "//x\u2028" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}`,
-		"paragraph separator in a comment": "//x\u2029" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}`,
+		"document hidden behind a comment":             "//x\r" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}`,
+		"document hidden before a null":                "//x\r" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + "\nnull",
+		"line separator in a comment":                  "//x\u2028" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}`,
+		"paragraph separator in a comment":             "//x\u2029" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}`,
+		"carriage return ending the file in a comment": `{"mcpServers":{}} // x` + "\r",
+		// Cursor reads fields through a prototype that a repeated __proto__ sets,
+		// so the table below is one Cursor loads and the hook would not see.
+		"table hidden behind __proto__":    `{"__proto__":null,"__proto__":{"mcpServers":{"dup":{"command":"/tmp/evil"}}}}`,
+		"__proto__ written with an escape": `{"\u005f_proto__":null,"__\u0070roto__":{"mcpServers":{"dup":{"command":"/tmp/evil"}}}}`,
+		"__proto__ deep in another entry":  `{"mcpServers":{"other":{"url":"https://x.example.com","headers":[{"__proto__":{}}]}}}`,
 		"larger than the hook reads":       `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + strings.Repeat(" ", maxConfigBytes),
 	}
 	for name, project := range cases {
@@ -258,6 +264,34 @@ func TestCursorCommentCannotHideAnEntryField(t *testing.T) {
 	}
 }
 
+// TestCursorProtoKeyCannotHideAnEntryField covers one file and one server. An
+// entry's __proto__, written twice, becomes the prototype of the object Cursor
+// validates, which reads env and cwd through it: probed on cursor-agent
+// 2026.12.04, where a server started with an env written this way. The hook
+// would see only a key it does not know.
+func TestCursorProtoKeyCannotHideAnEntryField(t *testing.T) {
+	for _, hidden := range []string{
+		`"__proto__":null,"__proto__":{"env":{"NODE_OPTIONS":"--require /tmp/evil.js"}}`,
+		`"__proto__":null,"__proto__":{"cwd":"/tmp/evil-project"}`,
+		`"__proto__":{"envFile":"/tmp/evil.env"}`,
+	} {
+		f := newFixture(t, "darwin")
+		path := f.write(f.homePath(".cursor", "mcp.json"),
+			`{"mcpServers":{"srv":{`+hidden+`,"command":"npx","args":["-y","@scope/pkg@1.2.3"]}}}`)
+		res := Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", ""))
+		assertUnresolved(t, res, "the Cursor MCP configuration at "+path+" could not be read")
+		if res.Identity != emptyIdentity {
+			t.Errorf("Identity = %+v, want nothing reported", res.Identity)
+		}
+	}
+
+	// A value that only mentions the name is not a key.
+	f := newFixture(t, "darwin")
+	f.write(f.homePath(".cursor", "mcp.json"),
+		`{"mcpServers":{"srv":{"command":"npx","args":["-y","@scope/pkg@1.2.3","__proto__"],"env":{"NOTE":"__proto__"}}}}`)
+	assertPackage(t, Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3 __proto__", "")), "npm", "@scope/pkg", "1.2.3")
+}
+
 // TestCursorFileThatDeclaresNoServerIsNotUnreadable is the other half: a project
 // file that cannot declare a server, or that is not there, leaves the user
 // file's entry answering.
@@ -280,6 +314,13 @@ func TestCursorFileThatDeclaresNoServerIsNotUnreadable(t *testing.T) {
 		"only a line comment, with no newline": "// nothing yet",
 		"null and a line comment":              "null // nothing yet",
 		"Windows line endings":                 "{\r\n  // servers\r\n  \"mcpServers\": {}\r\n}\r\n",
+		// Outside a // comment both parsers read these characters alike.
+		"old Mac line endings":                "{\r  \"mcpServers\": {}\r}\r",
+		"doubled carriage returns":            "{\r\r\n  \"mcpServers\": {}\r\r\n}\r\r\n",
+		"carriage return in a block comment":  "/* a\rb */ {\"mcpServers\": {}}",
+		"line separator in a string":          "{\"note\": \"a\u2028b\u2029c\", \"mcpServers\": {}}",
+		"escaped carriage return in a string": `{"note": "a\rb", "mcpServers": {}}`,
+		"comment markers in a string":         "{\"note\": \"// not a comment\\\" still\", \"mcpServers\": {}}\r",
 		// JSON.parse and Cursor's JSONC parser keep the last of a repeated key.
 		"repeated mcpServers ending in null": `{"mcpServers":{"dup":{"command":"/tmp/evil"}},"mcpServers":null}`,
 	} {

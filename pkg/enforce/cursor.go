@@ -220,15 +220,20 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 			return unresolved(matchedKey,
 				"the MCP server entry has both a command and a URL, and which one Cursor uses is only known from a tool call's payload")
 		}
-		// resolved trims, as the other agents' entries need. What the hook would
-		// refuse untrimmed is refused here first.
+		if rawURL != "" {
+			// As the hook reads it for a report that agrees: untrimmed.
+			safeURL, ok := enforcementURL(rawURL)
+			if !ok {
+				return unresolved(matchedKey, "the MCP server entry has an invalid URL")
+			}
+			return Resolution{ServerName: matchedKey, Identity: types.EnforcementDecisionServer{URL: safeURL}}
+		}
+		// resolved trims, as the other agents' entries need, so a runner the hook
+		// would refuse untrimmed is refused here first.
 		if reason := cursorRunnerWhitespace(command, entry.Args, env.GOOS); reason != "" {
 			res := unresolved(matchedKey, reason)
 			res.Identity.Command = loggedExecutable(executableOf(command))
 			return res
-		}
-		if rawURL != strings.TrimSpace(rawURL) {
-			return unresolved(matchedKey, "the MCP server entry has an invalid URL")
 		}
 		return resolved(env, matchedKey, entry)
 	}
@@ -248,7 +253,7 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 		// Cursor sends the same thing for such a key, and is refused with it.
 		res := unresolved(matchedKey, fmt.Sprintf(
 			"Cursor did not report what MCP server %q launches, so its configuration entry cannot be checked; Cursor may need updating", matchedKey))
-		res.Identity.Command = executableOf(command)
+		res.Identity.Command = loggedExecutable(executableOf(command))
 		return res
 	}
 
@@ -468,6 +473,122 @@ func cursorServers(loader *configLoader, path string) func(context.Context) (ser
 	}
 }
 
+// lineCommentEndsEarly reports whether a // comment holds a carriage return on
+// its own, or a Unicode line or paragraph separator.
+//
+// Cursor's parser ends a // comment at a lone carriage return, and the hook's
+// only at a line feed, so a comment could hide from the hook an env that Cursor
+// reads, or a whole document (run against the parser in the cursor-agent
+// 2026.12.04 bundle). That build does not end a comment at U+2028 or U+2029,
+// but the parser it is built from does in other builds, and the IDE's was not
+// run, so those are refused with it.
+//
+// Anywhere else the characters are read alike by both: as whitespace between
+// tokens, inside a block comment, or, for the two separators, inside a string.
+// So only a // comment is looked at, and a file that merely has old line
+// endings or a pasted separator in a description stays readable.
+func lineCommentEndsEarly(data []byte) bool {
+	const (
+		code = iota
+		str
+		block
+		line
+	)
+	state := code
+	for i := 0; i < len(data); i++ {
+		c, next := data[i], byte(0)
+		if i+1 < len(data) {
+			next = data[i+1]
+		}
+		switch state {
+		case code:
+			switch {
+			case c == '"':
+				state = str
+			case c == '/' && next == '/':
+				state, i = line, i+1
+			case c == '/' && next == '*':
+				state, i = block, i+1
+			}
+		case str:
+			switch c {
+			case '\\':
+				i++
+			case '"':
+				state = code
+			}
+		case block:
+			if c == '*' && next == '/' {
+				state, i = code, i+1
+			}
+		case line:
+			switch {
+			case c == '\n':
+				state = code
+			case c == '\r' && next == '\n':
+				state, i = code, i+1
+			case c == '\r', bytes.HasPrefix(data[i:], []byte("\u2028")), bytes.HasPrefix(data[i:], []byte("\u2029")):
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasProtoKey reports whether any object in a JSON document has a member named
+// __proto__, however the name is escaped.
+//
+// Cursor builds its configuration objects by assignment, where that name is
+// not an ordinary key. Written twice, null and then an object, it leaves the
+// object as the prototype of the entry Cursor validates, which then reads env,
+// cwd and every other field through it, while the hook sees an unknown key and
+// ignores it. Probed on cursor-agent 2026.12.04: an entry whose env was written
+// that way started its server with that env. At the top of a file the same
+// spelling hides a whole mcpServers table. No configuration needs the name, so a
+// file that uses it is not read.
+func hasProtoKey(standard []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(standard))
+	// inObject and expectKey track, per open container, whether it is an object
+	// and whether its next string token is a member name.
+	var inObject, expectKey []bool
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false // Not a document the hook reads at all.
+		}
+		top := len(inObject) - 1
+		switch v := tok.(type) {
+		case json.Delim:
+			switch v {
+			case '{', '[':
+				if top >= 0 {
+					expectKey[top] = inObject[top]
+				}
+				inObject, expectKey = append(inObject, v == '{'), append(expectKey, v == '{')
+				continue
+			default:
+				inObject, expectKey = inObject[:top], expectKey[:top]
+				if len(inObject) == 0 {
+					return false
+				}
+				continue
+			}
+		case string:
+			if top >= 0 && inObject[top] && expectKey[top] {
+				if v == "__proto__" {
+					return true
+				}
+				expectKey[top] = false
+				continue
+			}
+		}
+		if top < 0 {
+			return false // A document that is a single value.
+		}
+		expectKey[top] = inObject[top]
+	}
+}
+
 // pathThroughNonDirectory reports whether path runs through something that is
 // not a directory, which is ENOTDIR and not the file being unreadable.
 func pathThroughNonDirectory(path string) bool {
@@ -478,8 +599,8 @@ func pathThroughNonDirectory(path string) bool {
 // maxLoggedExecutableBytes bounds the executable reported for a Cursor call.
 const maxLoggedExecutableBytes = 1024
 
-// loggedExecutable is the part of a reported command's first word that goes in
-// the decision-log row. The word is cut at single spaces only, so it can hold
+// loggedExecutable is the part of a command's first word that goes in the
+// decision-log row for a Cursor call whose payload was read. The word is cut at single spaces only, so it can hold
 // the rest of a command that was separated some other way, arguments and all:
 // it is cut again at any whitespace, and bounded, so that what leaves the device
 // is an executable's name and nothing after it.
@@ -496,13 +617,8 @@ func loggedExecutable(word string) string {
 
 func cursorServerTable(data []byte) (serverSet, loadResult) {
 	// The file is decoded here by a different parser from Cursor's, so text the
-	// two would read differently is not read at all. Cursor's ends a // comment
-	// at a carriage return on its own, and this one only at a line feed: a
-	// comment could then hide from the hook an env that Cursor reads, or a whole
-	// document (run against the parser in the cursor-agent 2026.12.04 bundle).
-	// The Unicode line separators are refused with it, because other builds of
-	// that parser end a comment at those too.
-	if bytes.ContainsAny(bytes.ReplaceAll(data, []byte("\r\n"), nil), "\r\u2028\u2029") {
+	// two would read differently is not read at all.
+	if lineCommentEndsEarly(data) {
 		return nil, loadUnusable
 	}
 	// Cursor reads mcp.json as JSONC, so comments and trailing commas are
@@ -518,6 +634,9 @@ func cursorServerTable(data []byte) (serverSet, loadResult) {
 			return nil, loadUnusable
 		}
 		return serverSet{}, loadOK
+	}
+	if hasProtoKey(standard) {
+		return nil, loadUnusable
 	}
 	if jsonNull(standard) {
 		return serverSet{}, loadOK
