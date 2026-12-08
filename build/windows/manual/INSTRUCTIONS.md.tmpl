@@ -185,11 +185,14 @@ hook cannot tell which MCP server a call targets, the call is blocked.
   folder trusted after Kiro starts stays unchecked until Kiro restarts. See
   [Tool call enforcement](https://docs.obot.ai/device-management/enforcement/#tool-call-enforcement)
   for what to cover with your MDM.
-- The Kiro CLI runs these hooks only on its v3 agent engine. Sessions on the v2
-  engine are neither checked nor audited. Recent CLI versions use v3 for
-  interactive sessions by default, but use v2 for `--no-interactive` or piped
-  sessions, when resuming a v2 session, or when the user chooses it with `--v2`
-  or the `chat.agentEngine` setting.
+- The Kiro CLI runs these hooks only on its v3 agent engine. With enforcement
+  on, Obot Sentry turns the v2 engine off in Kiro's managed settings file, and
+  the Kiro CLI then refuses to start a v2 session. Runs that use v2 by default,
+  such as `--no-interactive` or piped sessions, fail until the user adds `--v3`.
+  The setting stays when enforcement is turned off or Obot Sentry is
+  uninstalled. To allow v2 again, turn enforcement off or uninstall first,
+  then remove `cli_v2.enabled` from
+  `C:\ProgramData\Kiro\managed-settings.json`.
 - An MCP server can be allowlisted by URL, by its `npx`/`uvx` package, or — for a
   claude.ai connector — by display name. A stdio server started from a local
   executable path presents none of those, so it cannot be allowlisted and is
@@ -208,7 +211,8 @@ Set-ItemProperty -Path 'HKLM:\SOFTWARE\Obot\obot-sentry' -Name EnforcementEnable
 
 Remove the hooks first, then Obot Sentry itself. Uninstalling the MSI
 unregisters both scheduled tasks but leaves hook configuration in place, so the
-order matters.
+order matters. With enforcement on, Kiro blocks every tool call while its
+enforcement hook is in place and the program it runs is gone.
 
 1. Disable the hook task and stop any run in progress, then remove the Obot
    Sentry-managed hooks, preserving third-party hooks. Stopping the task first
@@ -242,7 +246,8 @@ order matters.
 Hook removal preserves third-party hooks and only touches entries marked
 `--managed-by obot-sentry`; it leaves unmarked supporting settings alone. Remove
 those by hand if you want them gone: the Codex `[features]` pins `hooks = true`
-and `non_prefixed_mcp_tool_names = false`, and the Obot-added values under VS
-Code's `chat.hookFilesLocations`.
+and `non_prefixed_mcp_tool_names = false`, the Obot-added values under VS
+Code's `chat.hookFilesLocations`, and `cli_v2.enabled` in
+`C:\ProgramData\Kiro\managed-settings.json`.
 
 Restart Claude Code, Codex, VS Code, Cursor, and Kiro afterward to drop the hooks.

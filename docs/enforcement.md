@@ -14,6 +14,12 @@ Each agent names servers differently:
 - Cursor display names can carry a scope prefix, such as `user-probe-uvx-stdio`. A name declared in more than one Cursor scope is unidentified, because the payload does not say which one ran. Rename one of them.
 - Kiro lowercases tool names, as in `mcp_<server>_<tool>`. The hook matches the server back to its config key, but the tool name stays lowercase, such as `createissue`, so copy tool names from the decision log. A tool name that two configured servers could have produced is unidentified. For example, `mcp_github_enterprise_x` is unidentified when both `github` and `github_enterprise` are configured.
 
+## Kiro Powers
+
+A Kiro Power's MCP tools run through Kiro's `kiro_powers` tool, with the Power, server, and tool named in the call's input. The hook reports the server as `power-<power>-<server>`, which is the name Kiro registers it under. It reads the server from the `powers` section of `~/.kiro/settings/mcp.json`, and from the `mcp.json` of each Power installed under `~/.kiro/powers`.
+
+When Kiro was started with `KIRO_POWERS_HOME` set, it loads Powers from that folder, and the hook cannot tell whether a Power there defines the same server as the one in `~/.kiro/powers`. The hook then leaves unresolved every server whose name could be a Power's, so its calls are blocked. Kiro reduces a server's name before it builds tool names: it lowercases letters, turns hyphens and white space into underscores, and drops every other character except ASCII letters, digits, and underscores. The hook leaves a server unresolved when its reduced name is `power` or starts with `power_`. That covers every Power server, and an ordinary server with such a name, for example `power-bi`. Start Kiro without the variable.
+
 ## `npx` and `uvx` packages
 
 The hook resolves a stdio command to an exact source, name, and version, or reports it as unidentified. The command must be exactly `npx` or `uvx`, or `npx.cmd`, `npx.exe`, `uvx.cmd`, or `uvx.exe` on Windows. A command with a path separator, or any other runner, is unidentified.

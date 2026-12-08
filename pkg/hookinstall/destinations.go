@@ -20,6 +20,17 @@ type Destination struct {
 	// and never writes new ones, so an upgraded machine does not keep running a
 	// hook from both the old location and the new one.
 	Retired bool
+	// SettingsOnly marks a file obot-sentry puts a setting in and no hooks. It
+	// is someone else's file, usually an administrator's, which sets it apart
+	// from the files obot-sentry's hooks live in (Claude Code's managed
+	// settings among them, which is not marked). The mark has three effects:
+	//
+	//   - mergeConfig uses the agent's settings writer, not its hook writer;
+	//   - the file is read only when a run would change it, and a failure to
+	//     plan it gets a failed row of its own, so that a file obot-sentry
+	//     cannot edit does not stop the other agents' hooks;
+	//   - uninstall leaves it alone, because the setting carries no marker.
+	SettingsOnly bool
 }
 
 // ResolvePath turns a destination model into the concrete path to converge on this
@@ -57,6 +68,19 @@ func winJoin(base string, parts ...string) string {
 // covers the user without touching hooks they wrote themselves.
 const kiroHookRel = ".kiro/hooks/obot-sentry.json"
 
+// Kiro's managed settings file is read by the Kiro IDE and CLI from a fixed
+// machine path, whatever KIRO_HOME holds (checked with Kiro CLI 3.8.1 on
+// macOS). obot-sentry writes one setting there, see mergeKiroManagedSettings.
+//
+// The Windows path is the one in the Kiro 1.6.32 IDE's code, fixed on drive C:
+// rather than following %ProgramData%. The Kiro CLI 3.8.2 on Windows 11 reads
+// the setting from this file.
+const (
+	kiroManagedSettingsDarwin  = "/Library/Application Support/Kiro/managed-settings.json"
+	kiroManagedSettingsWindows = `C:\ProgramData\Kiro\managed-settings.json`
+	kiroManagedSettingsLabel   = "Kiro managed settings"
+)
+
 // Claude Code's hooks live in its managed settings file rather than the user's
 // ~/.claude/settings.json. Claude Code reads user settings from
 // $CLAUDE_CONFIG_DIR when that is set, so a hook in the user file is skipped by
@@ -79,10 +103,10 @@ const (
 )
 
 // Destinations returns the full, ordered set of managed destinations for goos:
-// the five agent hook files, the VS Code user-settings file, and the retired
-// Claude Code user-settings file. Only the darwin and windows layouts are
-// defined; other platforms return nil and are rejected earlier by the platform
-// check.
+// the five agent hook files, the VS Code user-settings file, the retired
+// Claude Code user-settings file, and Kiro's managed settings file. Only the
+// darwin and windows layouts are defined; other platforms return nil and are
+// rejected earlier by the platform check.
 func Destinations(goos string) []Destination {
 	switch goos {
 	case "darwin":
@@ -94,6 +118,7 @@ func Destinations(goos string) []Destination {
 			{Agent: localagent.Cursor, Label: localagent.Cursor.DisplayName(), Scope: ScopeMachine, Format: FormatJSON, Abs: "/Library/Application Support/Cursor/hooks.json"},
 			{Agent: localagent.VSCode, Label: "VS Code settings", Scope: ScopeUser, Format: FormatJSONC, Rel: "Library/Application Support/Code/User/settings.json"},
 			{Agent: localagent.Kiro, Label: localagent.Kiro.DisplayName(), Scope: ScopeUser, Format: FormatJSON, Rel: kiroHookRel},
+			{Agent: localagent.Kiro, Label: kiroManagedSettingsLabel, Scope: ScopeMachine, Format: FormatJSON, Abs: kiroManagedSettingsDarwin, SettingsOnly: true},
 		}
 	case "windows":
 		pd := windowsProgramData()
@@ -105,6 +130,7 @@ func Destinations(goos string) []Destination {
 			{Agent: localagent.Cursor, Label: localagent.Cursor.DisplayName(), Scope: ScopeMachine, Format: FormatJSON, Abs: winJoin(pd, "Cursor", "hooks.json")},
 			{Agent: localagent.VSCode, Label: "VS Code settings", Scope: ScopeUser, Format: FormatJSONC, Rel: "AppData/Roaming/Code/User/settings.json"},
 			{Agent: localagent.Kiro, Label: localagent.Kiro.DisplayName(), Scope: ScopeUser, Format: FormatJSON, Rel: kiroHookRel},
+			{Agent: localagent.Kiro, Label: kiroManagedSettingsLabel, Scope: ScopeMachine, Format: FormatJSON, Abs: kiroManagedSettingsWindows, SettingsOnly: true},
 		}
 	default:
 		return nil
