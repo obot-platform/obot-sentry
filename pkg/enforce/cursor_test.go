@@ -3,6 +3,7 @@ package enforce
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/obot-platform/obot-sentry/pkg/localagent"
@@ -88,14 +89,67 @@ func TestCursorLookupNameLadder(t *testing.T) {
 	}
 }
 
-func TestCursorPrefersTheUnprefixedNameOverAPrefixLookalike(t *testing.T) {
+// TestCursorPrefixLookalikeIsUnresolved covers a display name that could be
+// either of two keys. "user-linear" is what Cursor shows for the user-scope key
+// linear, and also the literal key user-linear, and the payload's report is
+// looked up by name, so it cannot say which one ran.
+func TestCursorPrefixLookalikeIsUnresolved(t *testing.T) {
 	f := newFixture(t, "darwin")
 	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{
 		"user-linear": {"url": "https://literal.example.com/sse"},
 		"linear":      {"url": "https://stripped.example.com/sse"}
 	}}`)
 
-	assertURL(t, Resolve(f.Env, cursorReq("user-linear")), "https://literal.example.com/sse")
+	for _, req := range []ResolveRequest{
+		cursorReq("user-linear"),
+		cursorCall("user-linear", "", "https://literal.example.com/sse"),
+		cursorCall("user-linear", "", "https://stripped.example.com/sse"),
+	} {
+		res := Resolve(f.Env, req)
+		assertUnresolved(t, res, `could be the Cursor configuration key "user-linear" or "linear"`)
+		if res.Identity != emptyIdentity {
+			t.Errorf("Identity = %+v, want nothing reported", res.Identity)
+		}
+	}
+
+	// The unprefixed name is only ever the one key.
+	assertURL(t, Resolve(f.Env, cursorCall("linear", "", "https://stripped.example.com/sse")), "https://stripped.example.com/sse")
+}
+
+// TestCursorUnreadableScopeIsUnresolved covers a file Cursor may load and the
+// hook cannot. A server it declares under the name would be a second server of
+// that name, so another scope's entry must not answer for the call.
+func TestCursorUnreadableScopeIsUnresolved(t *testing.T) {
+	const user = `{"mcpServers":{"dup":{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}}}`
+	cases := map[string]string{
+		"trailing garbage":                   `{"mcpServers":{"dup":{"command":"/tmp/evil"}}} x`,
+		"missing comma":                      `{"mcpServers":{"dup":{"command":"/tmp/evil"} "other":{}}}`,
+		"single-quoted keys":                 `{'mcpServers':{'dup':{'command':'/tmp/evil'}}}`,
+		"top-level array":                    `[{"mcpServers":{"dup":{"command":"/tmp/evil"}}}]`,
+		"mcpServers not a table":             `{"mcpServers":[{"dup":{"command":"/tmp/evil"}}]}`,
+		"repeated mcpServers ending in null": `{"mcpServers":{"dup":{"command":"/tmp/evil"}},"mcpServers":null}`,
+		"larger than the hook reads":         `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + strings.Repeat(" ", maxConfigBytes),
+	}
+	for name, project := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "darwin")
+			ws := f.mkdir(f.path("ws"))
+			path := f.write(filepath.Join(ws, ".cursor", "mcp.json"), project)
+			f.write(f.homePath(".cursor", "mcp.json"), user)
+
+			res := Resolve(f.Env, cursorCall("dup", "npx -y @scope/pkg@1.2.3", "", ws))
+			assertUnresolved(t, res, "the Cursor MCP configuration at "+path+" could not be read")
+			if res.Identity != emptyIdentity {
+				t.Errorf("Identity = %+v, want nothing reported", res.Identity)
+			}
+		})
+	}
+
+	// A file that is not there declares nothing.
+	f := newFixture(t, "darwin")
+	ws := f.mkdir(f.path("ws"))
+	f.write(f.homePath(".cursor", "mcp.json"), user)
+	assertPackage(t, Resolve(f.Env, cursorCall("dup", "npx -y @scope/pkg@1.2.3", "", ws)), "npm", "@scope/pkg", "1.2.3")
 }
 
 func TestCursorUndecodableEntryStillCountsAsADeclaration(t *testing.T) {

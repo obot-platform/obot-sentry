@@ -211,7 +211,7 @@ func TestRunFailsClosed(t *testing.T) {
 		{
 			name: "cursor policy deny",
 			hook: hookCase{agent: "cursor", event: "beforeMCPExecution",
-				payload: `{"tool_name":"echo","mcp_server_name":"probe-npx-stdio","workspace_roots":["/Users/dev/probe-workspace"]}`,
+				payload: `{"tool_name":"echo","mcp_server_name":"probe-npx-stdio","command":"npx -y @modelcontextprotocol/server-everything@2025.9.25","workspace_roots":["/Users/dev/probe-workspace"]}`,
 				resp:    types.EnforcementDecisionResponse{Decision: types.EnforcementDecisionDeny, Reason: "no matching allowlist entry"}},
 			wantReason:   "no matching allowlist entry",
 			wantRequests: 1,
@@ -315,7 +315,7 @@ func TestRunAllowWithholdsPermissionRatherThanGrantingIt(t *testing.T) {
 		{"claude-code", "PreToolUse", claudeMCPCall, ""},
 		{"claude-code", "PreToolUse", claudeShellCall, ""},
 		{"codex", "PreToolUse", `{"tool_name":"mcp__probe_npx_stdio__echo","cwd":"/Users/dev/probe-workspace"}`, ""},
-		{"cursor", "beforeMCPExecution", `{"tool_name":"echo","mcp_server_name":"probe-npx-stdio","workspace_roots":["/Users/dev/probe-workspace"]}`, allowResponse},
+		{"cursor", "beforeMCPExecution", `{"tool_name":"echo","mcp_server_name":"probe-npx-stdio","command":"npx -y @modelcontextprotocol/server-everything@2025.9.25","workspace_roots":["/Users/dev/probe-workspace"]}`, allowResponse},
 		{"cursor", "preToolUse", `{"tool_name":"Shell"}`, allowResponse},
 	}
 
@@ -355,7 +355,7 @@ func TestRunIssuesExactlyOneDecisionPerCall(t *testing.T) {
 		{"resolved mcp call", "claude-code", "PreToolUse", claudeMCPCall},
 		{"built-in tool call", "claude-code", "PreToolUse", claudeShellCall},
 		{"unresolvable mcp call", "claude-code", "PreToolUse", claudeUnknownServerCall},
-		{"cursor mcp call", "cursor", "beforeMCPExecution", `{"tool_name":"echo","mcp_server_name":"probe-npx-stdio","workspace_roots":["/Users/dev/probe-workspace"]}`},
+		{"cursor mcp call", "cursor", "beforeMCPExecution", `{"tool_name":"echo","mcp_server_name":"probe-npx-stdio","command":"npx -y @modelcontextprotocol/server-everything@2025.9.25","workspace_roots":["/Users/dev/probe-workspace"]}`},
 		{"cursor built-in call", "cursor", "preToolUse", `{"tool_name":"Read"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

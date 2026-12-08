@@ -27,19 +27,36 @@ They disagree when `mcp.json` changed after Cursor started the server, because C
 
 An entry with both a `command` and a `url` is identified by the one Cursor reports that it used.
 
-The payload does not report the server's environment, so the hook still reads `env` from the entry. A package entry with an `envFile` is unidentified, because the hook does not vouch for the file's contents. Move the variables into `env`.
+The payload does not report the server's environment, so the hook still reads `env` from the entry. A package entry is unidentified when its `env` is not an object, or when it sets `envFile` to any value, because the hook does not vouch for the file's contents. Move the variables into `env`.
 
 The hook reads `mcp.json` keys in their exact case, as Cursor does. A key such as `Command` or `URL` is ignored.
 
-A name declared differently in more than one scope is unidentified. Cursor reports what it launched by server name, so when two servers share a name the report can describe the other one. Rename one of them.
+Cursor reports what it launched by server name, so when two servers share a name the report can describe the other one. The hook therefore does not identify a name that could be more than one server:
 
-A server that a Cursor plugin registers arrives with a name that starts with `plugin-`. The hook does not read plugin configuration, so these servers are unidentified, and so is an `mcp.json` key with such a name.
+- A name declared differently in more than one scope is unidentified. A different `type` is a difference. Rename one of them.
+- A name such as `user-linear` is unidentified when the file has both a `user-linear` key and a `linear` key with different definitions.
+- When one of the `mcp.json` files exists but the hook can't read it, every server is unidentified, because that file might declare the name too. The decision log names the file. Fix or remove it.
+
+A server that a Cursor plugin registers arrives with a name that starts with `plugin-`. The hook does not read plugin configuration, so these servers are unidentified, and so is an `mcp.json` key with such a name, with or without a `user-` prefix.
 
 A server that a Cursor IDE extension registers arrives with a name that starts with `extension-`. The extension chooses what it launches and with what environment, and the hook can't read that, so these servers are unidentified. So is an `mcp.json` key whose name starts with `extension-`. Rename such a key.
 
 To reproduce a hook call with `enforce resolve`, pass the payload's `command` or `url` as `--command` or `--url`. Without either, it shows only what the entry says.
 
-Cursor 3.13 and earlier do not report what they launched. The hook can't check their entries, so every MCP call from them is unidentified. Update Cursor. Cursor 3.33 and cursor-agent 2026.12 are known to work.
+Cursor 3.13 and earlier send the server's name in place of the command, and no URL. The hook can't check an entry against that, so every MCP call from them is unidentified. Update Cursor. Cursor 3.33 and cursor-agent 2026.12 are known to work.
+
+A current Cursor sends the same thing in two other cases, and those calls are unidentified too:
+
+- In testing, Cursor 3.33 did this for a URL written with an upper-case scheme (`HTTP://`) and for one with `..` in its path. The cause is not known. Write the URL in its plain form.
+- The server's key is exactly its own command line. Rename it.
+
+Otherwise Cursor reports a URL as the entry writes it, and the hook compares the text.
+
+### Known limitation: a package entry changed after the server starts
+
+Cursor reports a stdio server's command and arguments joined by spaces, so the hook can't tell where one argument ends. `npx -y pkg /some/dir` is what Cursor reports for a package given the argument `/some/dir`. It is also what Cursor reports for the single argument `pkg /some/dir`, which npm runs as a local folder. If a server is started the second way and its entry is then rewritten to the first, the hook identifies it as the package.
+
+This needs the entry to change while the server keeps running. The check does catch a running server whose entry is rewritten to a URL, to another package or version, or from a local program to a package.
 
 ### Known limitation: an `env` removed after the server starts
 

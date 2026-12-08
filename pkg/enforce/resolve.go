@@ -21,6 +21,9 @@ type mcpEntry struct {
 	// adds to the server's environment, when it is not. Only Cursor's decoder
 	// sets it (see cursorServerEntry).
 	envUnverifiable string
+	// transport is a Cursor entry's type field as written, which decides whether
+	// Cursor uses the entry's command or its url. Only Cursor's decoder sets it.
+	transport string
 }
 
 // TraceStep records one source the resolver consulted. The trace is what makes

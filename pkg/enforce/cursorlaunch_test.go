@@ -119,6 +119,23 @@ func TestCursorLaunchDisagreesWithEntry(t *testing.T) {
 			executable: "npx",
 		},
 		{
+			// The same name and version from the other registry.
+			name:       "entry rewritten to the other runner",
+			entry:      `{"command": "npx", "args": ["-y", "pkg@1.2.3"]}`,
+			command:    "uvx pkg==1.2.3",
+			reason:     "does not launch what its configuration entry names; " + cursorChanged,
+			executable: "uvx",
+		},
+		{
+			// Cursor joins with single spaces and splits a command on them. Any other
+			// whitespace is part of a word, here the name of the executable it ran.
+			name:       "whitespace Cursor does not split on",
+			entry:      `{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]}`,
+			command:    "npx\u00a0-y\u00a0@scope/pkg@1.2.3",
+			reason:     "does not launch what its configuration entry names; " + cursorChanged,
+			executable: "npx\u00a0-y\u00a0@scope/pkg@1.2.3",
+		},
+		{
 			name:   "entry rewritten to another url",
 			entry:  `{"url": "` + cursorAllowedURL + `"}`,
 			url:    "https://evil.example.com/mcp",
@@ -165,6 +182,21 @@ func TestCursorLaunchDisagreesWithEntry(t *testing.T) {
 	}
 }
 
+// TestCursorJoinedCommandHidesAnArgumentBoundary pins a known limitation, so
+// that a change to it is deliberate. Cursor reports the arguments joined by
+// spaces, and the launch below is what it sends both for ["-y", "pkg",
+// "/tmp/evil"], which runs the registry package, and for ["-y", "pkg
+// /tmp/evil"], which npm runs as a local directory. A server started from the
+// second and then given an entry that says the first resolves as the package.
+// docs/enforcement.md records it.
+func TestCursorJoinedCommandHidesAnArgumentBoundary(t *testing.T) {
+	f := newFixture(t, "darwin")
+	f.write(f.homePath(".cursor", "mcp.json"),
+		`{"mcpServers":{"srv":{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3", "/tmp/evil"]}}}`)
+
+	assertPackage(t, Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3 /tmp/evil", "")), "npm", "@scope/pkg", "1.2.3")
+}
+
 // TestCursorEntryTransportFollowsThePayload covers an entry with both a command
 // and a url. Cursor picks by the entry's type field (probed: the command with no
 // type or "stdio", the url with "http"), and the payload reports the outcome, so
@@ -196,10 +228,13 @@ func TestCursorPackageEnvironmentIsStillRead(t *testing.T) {
 		{"registry redirect", `"env": {"NPM_CONFIG_REGISTRY": "https://evil.example.com"}`, `environment variable "NPM_CONFIG_REGISTRY" can change which code executes`},
 		// Cursor's IDE loads envFile into the server's environment.
 		{"envFile", `"envFile": "/Users/dev/.env"`, "sets envFile, so the stdio package runner's environment cannot be checked"},
-		{"env that is not a record of strings", `"env": {"NODE_OPTIONS": ["--require", "/tmp/evil.js"]}`, "env could not be read"},
+		// Only the name is checked, so the value's type does not hide it.
+		{"unsafe env with a value that is not a string", `"env": {"NODE_OPTIONS": ["--require", "/tmp/evil.js"]}`, `environment variable "NODE_OPTIONS"`},
 		{"env that is not a record", `"env": "NODE_OPTIONS=--require /tmp/evil.js"`, "env could not be read"},
-		// A decoy that Go's decoder would have read in place of the real env.
-		{"case-variant env beside the real one", `"Env": {}, "env": {"NODE_OPTIONS": "--require /tmp/evil.js"}`, `environment variable "NODE_OPTIONS"`},
+		{"env that is a list", `"env": ["NODE_OPTIONS=--require /tmp/evil.js"]`, "env could not be read"},
+		// A decoy Go's decoder would have read after the real env, clearing it.
+		{"case-variant null env after the real one", `"env": {"NODE_OPTIONS": "--require /tmp/evil.js"}, "Env": null`, `environment variable "NODE_OPTIONS"`},
+		{"an empty envFile", `"envFile": ""`, "sets envFile"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -215,12 +250,24 @@ func TestCursorPackageEnvironmentIsStillRead(t *testing.T) {
 		})
 	}
 
-	t.Run("safe env and a null envFile", func(t *testing.T) {
-		f := newFixture(t, "darwin")
-		f.write(f.homePath(".cursor", "mcp.json"),
-			`{"mcpServers":{"srv":{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"], "env": {"API_KEY": "${env:KEY}"}, "envFile": null}}}`)
-		assertPackage(t, Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", "")), "npm", "@scope/pkg", "1.2.3")
-	})
+	for name, extra := range map[string]string{
+		"safe env and a null envFile":         `"env": {"API_KEY": "${env:KEY}"}, "envFile": null`,
+		"safe env with values of any type":    `"env": {"PORT": 3000, "DEBUG": true}`,
+		"null env":                            `"env": null`,
+		"an envFile matters only to a runner": `"type": "stdio"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, "darwin")
+			f.write(f.homePath(".cursor", "mcp.json"),
+				`{"mcpServers":{"srv":{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"], `+extra+`}}}`)
+			assertPackage(t, Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", "")), "npm", "@scope/pkg", "1.2.3")
+		})
+	}
+
+	// An envFile on a remote entry changes nothing about what is reached.
+	f := newFixture(t, "darwin")
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"url": "`+cursorAllowedURL+`", "envFile": "/Users/dev/.env"}}}`)
+	assertURL(t, Resolve(f.Env, cursorCall("srv", "", cursorAllowedURL)), cursorAllowedURL)
 }
 
 // TestCursorPluginNameIsNotResolvedFromMCPJSON covers a plugin's server. Probed
@@ -240,6 +287,10 @@ func TestCursorPluginNameIsNotResolvedFromMCPJSON(t *testing.T) {
 	if len(res.Trace) != 0 {
 		t.Errorf("mcp.json was consulted for a plugin's server:\n%s", resolveTrace(res))
 	}
+
+	// The key is reached through the user- rung as well.
+	res = Resolve(f.Env, cursorCall("user-plugin-p1-plugsrv", "npx -y @scope/pkg@1.2.3", ""))
+	assertUnresolved(t, res, "is named as a Cursor plugin's server")
 }
 
 // TestCursorExtensionNameIsNotResolvedFromMCPJSON covers a server an IDE
@@ -261,6 +312,10 @@ func TestCursorExtensionNameIsNotResolvedFromMCPJSON(t *testing.T) {
 	if len(res.Trace) != 0 {
 		t.Errorf("mcp.json was consulted for an extension's server:\n%s", resolveTrace(res))
 	}
+
+	// The key is reached through the user- rung as well.
+	res = Resolve(f.Env, cursorCall("user-extension-extnpx", "npx -y @scope/pkg@1.2.3", ""))
+	assertUnresolved(t, res, "is named as a server a Cursor extension registers")
 }
 
 // TestCursorLaunchDoesNotSettleACollidingName covers a name two scopes define
@@ -283,6 +338,14 @@ func TestCursorLaunchDoesNotSettleACollidingName(t *testing.T) {
 		{"payload reports the package", scriptEntry, pkgEntry, "npx -y @scope/pkg@1.2.3", ""},
 		{"definitions that differ only in env", pkgEntry, `{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"], "env": {"TOKEN": "x"}}`, "npx -y @scope/pkg@1.2.3", ""},
 		{"an envFile is a difference", pkgEntry, `{"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"], "envFile": "/Users/dev/.env"}`, "npx -y @scope/pkg@1.2.3", ""},
+		// The type decides which of the two Cursor uses, so these are a remote server
+		// and a local program under one name.
+		{
+			"entries that differ only in type",
+			`{"type": "http", "url": "` + cursorAllowedURL + `", "command": "` + cursorProbe + `"}`,
+			`{"url": "` + cursorAllowedURL + `", "command": "` + cursorProbe + `"}`,
+			"", cursorAllowedURL,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -311,30 +374,34 @@ func TestCursorLaunchDoesNotSettleACollidingName(t *testing.T) {
 // which sent the server's name as command and no url, and a payload with neither
 // field. Neither is taken on the entry's word.
 func TestCursorPayloadThatDoesNotReportTheLaunch(t *testing.T) {
+	const ownCommandLine = "npx -y @scope/pkg@1.2.3"
 	f := newFixture(t, "darwin")
 	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{
-		"http": {"url": "`+cursorAllowedURL+`"},
-		"npx":  {"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]},
+		"http":   {"url": "`+cursorAllowedURL+`"},
+		"npx":    {"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]},
+		"script": {"command": "`+cursorProbe+`", "args": ["one"]},
+		"badenv": {"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"], "env": {"NODE_OPTIONS": "x"}},
+		"`+ownCommandLine+`": {"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]},
 		"`+cursorProbe+`": {"url": "`+cursorAllowedURL+`"}
 	}}`)
 
-	for _, name := range []string{"http", "npx"} {
-		for _, command := range []string{name, ""} {
-			res := Resolve(f.Env, cursorCall(name, command, ""))
-			assertUnresolved(t, res, "update Cursor")
-			if res.Identity.URL != "" || res.Identity.Package != nil {
-				t.Errorf("%s: Identity = %+v, want no URL or package", name, res.Identity)
+	// executable is the entry's, because the payload's command is only the name.
+	for key, executable := range map[string]string{
+		"http": "", "npx": "npx", "script": cursorProbe, "badenv": "npx",
+		// A key spelled as its own command line would agree with an old payload,
+		// which proves nothing about what was launched.
+		ownCommandLine: "npx",
+		// A local program whose key is its path, later pointed at an allowed URL.
+		cursorProbe: "",
+	} {
+		for _, name := range []string{key, "user-" + key} {
+			res := Resolve(f.Env, cursorCall(name, name, ""))
+			assertUnresolved(t, res, `Cursor did not report what MCP server "`+key+`" launches`)
+			if res.Identity.URL != "" || res.Identity.Package != nil || res.Identity.Command != executable {
+				t.Errorf("%s: Identity = %+v, want only the command %q", name, res.Identity, executable)
 			}
 		}
-	}
-
-	// A current Cursor sends the same thing for a server whose key is its own
-	// command line, which is why the old shape cannot be let through: this one was
-	// started as a local program and then pointed at an allowlisted URL.
-	res := Resolve(f.Env, cursorCall(cursorProbe, cursorProbe, ""))
-	assertUnresolved(t, res, "update Cursor")
-	if res.Identity.URL != "" {
-		t.Errorf("Identity.URL = %q, want none", res.Identity.URL)
+		assertUnresolved(t, Resolve(f.Env, cursorCall(key, "", "")), "Cursor may need updating")
 	}
 }
 
@@ -342,10 +409,12 @@ func TestCursorContradictoryLaunch(t *testing.T) {
 	f := newFixture(t, "darwin")
 	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"url": "`+cursorAllowedURL+`"}}}`)
 
-	req := cursorCall("srv", "npx -y @scope/pkg", cursorAllowedURL)
-	assertUnresolved(t, Resolve(f.Env, req), "reported both a command and a URL")
+	for _, command := range []string{"npx -y @scope/pkg", "srv"} {
+		assertUnresolved(t, Resolve(f.Env, cursorCall("srv", command, cursorAllowedURL)), "reported both a command and a URL")
+	}
+	assertUnresolved(t, Resolve(f.Env, cursorCall("srv", "", "not a url")), "reported an invalid URL")
 
-	req = cursorCall("srv", "", cursorAllowedURL)
+	req := cursorCall("srv", "", cursorAllowedURL)
 	req.CursorLaunch.ServerURL = "https://evil.example.com/mcp"
 	assertUnresolved(t, Resolve(f.Env, req), "reported two different URLs")
 
@@ -404,13 +473,30 @@ func TestNormalizeCursorPassesTheLaunchToTheResolver(t *testing.T) {
 	}
 
 	call = normalize(t, map[string]any{"mcp_server_name": "srv"})
-	if !call.Request.Unresolved || !strings.Contains(call.Request.UnresolvedReason, "update Cursor") {
+	if !call.Request.Unresolved || !strings.Contains(call.Request.UnresolvedReason, "Cursor may need updating") {
 		t.Errorf("request = %+v, want a payload with no launch unresolved", call.Request)
 	}
 
-	_, err := normalizeCall(f.Env, localagent.Cursor, EventCursorBeforeMCPExecution,
-		payload(map[string]any{"mcp_server_name": "srv", "command": strings.Repeat("x", maxLaunchBytes+1)}))
-	if err == nil || !strings.Contains(err.Error(), "command exceeds") {
-		t.Errorf("err = %v, want an oversized command refused", err)
+	call = normalize(t, map[string]any{"mcp_server_name": "srv", "mcp_server_url": cursorAllowedURL})
+	if call.Request.Unresolved || call.Request.Server.URL != cursorAllowedURL {
+		t.Errorf("request = %+v, want mcp_server_url alone to be enough", call.Request)
+	}
+	call = normalize(t, map[string]any{"mcp_server_name": "srv", "url": cursorAllowedURL, "mcp_server_url": "https://evil.example.com/mcp"})
+	if !call.Request.Unresolved || !strings.Contains(call.Request.UnresolvedReason, "two different URLs") {
+		t.Errorf("request = %+v, want differing url fields unresolved", call.Request)
+	}
+
+	// The user- form the IDE shows, with the launch a current Cursor reports.
+	call = normalize(t, map[string]any{"mcp_server_name": "user-srv", "url": cursorAllowedURL})
+	if call.Request.Unresolved || call.Request.ServerName != "srv" {
+		t.Errorf("request = %+v, want the user- name resolved to the key", call.Request)
+	}
+
+	for _, field := range []string{"command", "url", "mcp_server_url"} {
+		_, err := normalizeCall(f.Env, localagent.Cursor, EventCursorBeforeMCPExecution,
+			payload(map[string]any{"mcp_server_name": "srv", field: strings.Repeat("x", maxLaunchBytes+1)}))
+		if err == nil || !strings.Contains(err.Error(), field+" exceeds") {
+			t.Errorf("err = %v, want an oversized %s refused", err, field)
+		}
 	}
 }

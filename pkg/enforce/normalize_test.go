@@ -170,7 +170,7 @@ func TestNormalizeGolden(t *testing.T) {
 				ServerName:       "probe-npx-stdio",
 				Server:           types.EnforcementDecisionServer{Command: "npx"},
 				Unresolved:       true,
-				UnresolvedReason: `Cursor did not report what MCP server "probe-npx-stdio" launches, so its configuration entry cannot be checked; update Cursor`,
+				UnresolvedReason: `Cursor did not report what MCP server "probe-npx-stdio" launches, so its configuration entry cannot be checked; Cursor may need updating`,
 			},
 		},
 		{

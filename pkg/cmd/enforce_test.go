@@ -495,6 +495,45 @@ args = ["-y", "@modelcontextprotocol/server-everything"]
 	}
 }
 
+// TestEnforceResolveChecksACursorLaunch covers --command and --url, which stand
+// in for what a Cursor payload says it launched.
+func TestEnforceResolveChecksACursorLaunch(t *testing.T) {
+	home := homeFixture(t)
+	writeFixtureFile(t, filepath.Join(home, ".cursor", "mcp.json"), `{"mcpServers":{
+		"pkg":  {"command": "npx", "args": ["-y", "@scope/pkg@1.2.3"]},
+		"http": {"url": "https://allowed.example.com/mcp"}
+	}}`)
+	resolve := func(args ...string) (string, error) {
+		stdout, _, err := runCommand(t, enforceRoot(t, mdmconfig.Config{}),
+			append([]string{"enforce", "resolve", "--agent", "cursor", "--cwd", home}, args...)...)
+		return stdout, err
+	}
+
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--server", "pkg"}, "resolved: npm / @scope/pkg / 1.2.3"},
+		{[]string{"--server", "pkg", "--command", "npx -y @scope/pkg@1.2.3"}, "resolved: npm / @scope/pkg / 1.2.3"},
+		{[]string{"--server", "http", "--url", "https://allowed.example.com/mcp?k=v"}, "resolved: https://allowed.example.com/mcp"},
+	} {
+		if stdout, err := resolve(tc.args...); err != nil || !strings.Contains(stdout, tc.want) {
+			t.Errorf("%v: err = %v, want %q in:\n%s", tc.args, err, tc.want, stdout)
+		}
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--server", "pkg", "--command", "npx -y @evil/pkg@1.2.3"}, "does not launch what its configuration entry names"},
+		{[]string{"--server", "http", "--url", "https://evil.example.com/mcp"}, "that its configuration entry does not declare"},
+	} {
+		if stdout, err := resolve(tc.args...); err == nil || !strings.Contains(stdout, tc.want) {
+			t.Errorf("%v: err = %v, want a non-zero exit and %q in:\n%s", tc.args, err, tc.want, stdout)
+		}
+	}
+}
+
 func TestEnforceResolveUnresolvedExitsNonZero(t *testing.T) {
 	home := homeFixture(t)
 	writeFixtureFile(t, filepath.Join(home, ".codex", "config.toml"), `
