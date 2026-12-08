@@ -108,6 +108,30 @@ func TestPackageEnvironmentThatChangesExecutionIsUnresolved(t *testing.T) {
 			wantVar: "NODE_OPTIONS",
 		},
 		{
+			// The name itself carries the assignment, and the value is ignored. Only
+			// the variable's name is reported.
+			name:    "npx code injection through the name",
+			command: "npx",
+			args: []string{
+				"allowed@1.2.3",
+			},
+			env: map[string]string{
+				"NODE_OPTIONS=--require=/tmp/attacker.js --title": "x",
+			},
+			wantVar: "NODE_OPTIONS",
+		},
+		{
+			name:    "uvx name with an equals sign",
+			command: "uvx",
+			args: []string{
+				"allowed@1.2.3",
+			},
+			env: map[string]string{
+				"ANY_NAME=PYTHONPATH": "/tmp/attacker",
+			},
+			wantVar: "ANY_NAME",
+		},
+		{
 			name:    "npx runner replacement",
 			command: "npx",
 			args: []string{

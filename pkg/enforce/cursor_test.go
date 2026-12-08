@@ -1,6 +1,7 @@
 package enforce
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -224,9 +225,14 @@ func TestCursorUnreadableScopeIsUnresolved(t *testing.T) {
 		"comment after a quote in a block comment": `/* " */ // x` + "\r" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}`,
 		// Other builds of Cursor's parser end a string at these, which would turn
 		// the rest of the value into fields.
-		"line separator in a string":      "{\"note\": \"a\u2028b\", \"mcpServers\": {}}",
-		"paragraph separator in a string": "{\"note\": \"a\u2029b\", \"mcpServers\": {}}",
-		"larger than the hook reads":      `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + strings.Repeat(" ", maxConfigBytes),
+		"line separator in a string":                            "{\"note\": \"a\u2028b\", \"mcpServers\": {}}",
+		"paragraph separator in a string":                       "{\"note\": \"a\u2029b\", \"mcpServers\": {}}",
+		"line separator in a key":                               "{\"no\u2028te\": 1, \"mcpServers\": {}}",
+		"paragraph separator in a block comment":                "/* a\u2029b */ {\"mcpServers\": {}}",
+		"carriage returns in a comment that reach no line feed": "{\"mcpServers\": {}} // x\r\r{}",
+		// Deeper than the hook's parser may be given. It would not return.
+		"nested too deeply":          strings.Repeat("[", maxJSONCDepth+1),
+		"larger than the hook reads": `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + strings.Repeat(" ", maxConfigBytes),
 	}
 	for name, project := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -344,8 +350,11 @@ func TestCursorFileThatDeclaresNoServerIsNotUnreadable(t *testing.T) {
 		"null and a line comment":              "null // nothing yet",
 		"Windows line endings":                 "{\r\n  // servers\r\n  \"mcpServers\": {}\r\n}\r\n",
 		// Outside a // comment both parsers read these characters alike.
-		"old Mac line endings":                "{\r  \"mcpServers\": {}\r}\r",
-		"doubled carriage returns":            "{\r\r\n  \"mcpServers\": {}\r\r\n}\r\r\n",
+		"old Mac line endings":                   "{\r  \"mcpServers\": {}\r}\r",
+		"doubled carriage returns":               "{\r\r\n  \"mcpServers\": {}\r\r\n}\r\r\n",
+		"doubled carriage returns and a comment": "{\r\r\n // c\r\r\n \"mcpServers\": {}\r\r\n}\r\r\n",
+		// The escape is how a separator is written, and it is not the character.
+		"escaped line separators in a string": `{"note": "a\u2028b\u2029c", "mcp\u0053ervers": 1, "mcpServers": {}}`,
 		"carriage return in a block comment":  "/* a\rb */ {\"mcpServers\": {}}",
 		"escaped carriage return in a string": `{"note": "a\rb", "mcpServers": {}}`,
 		"comment markers in a string":         "{\"note\": \"// not a comment\\\" still\", \"mcpServers\": {}}\r",
@@ -517,5 +526,62 @@ func TestCursorDeduplicatesConfigPaths(t *testing.T) {
 	}
 	if got := consultedPaths(res); !slices.Equal(got, want) {
 		t.Fatalf("consulted\n%v\nwant\n%v", got, want)
+	}
+}
+
+// TestHasProtoKeyFailsClosed covers a document the search cannot walk to its
+// end. It cannot say the key is absent, so it does not.
+func TestHasProtoKeyFailsClosed(t *testing.T) {
+	for _, doc := range []string{
+		`{"a":[`,
+		`{"a":tru}`,
+		`{"x":` + strings.Repeat("[", 10001) + strings.Repeat("]", 10001) + `,"__proto__":{}}`,
+	} {
+		if !hasProtoKey([]byte(doc)) {
+			t.Errorf("hasProtoKey(%.40q…) = false, want true for a document it could not finish", doc)
+		}
+	}
+	for _, doc := range []string{`{}`, `[]`, `null`, `"__proto__"`, `{"a":{"b":[{"c":1e999}]},"d":"__proto__"}`} {
+		if hasProtoKey([]byte(doc)) {
+			t.Errorf("hasProtoKey(%s) = true, want false", doc)
+		}
+	}
+}
+
+// TestStandardizeJSONCLimitsNesting covers the guard in front of the JSONC
+// parser, which recurses without a limit of its own: 650,000 unclosed brackets
+// ended the hook with a stack overflow.
+func TestStandardizeJSONCLimitsNesting(t *testing.T) {
+	deep := func(n int) []byte {
+		return []byte(strings.Repeat("[", n) + strings.Repeat("]", n))
+	}
+	if _, err := standardizeJSONC(deep(maxJSONCDepth)); err != nil {
+		t.Errorf("nesting at the limit: %v", err)
+	}
+	for name, doc := range map[string][]byte{
+		"past the limit": deep(maxJSONCDepth + 1),
+		"never closed":   []byte(strings.Repeat("[", 700000)),
+		"objects":        []byte(strings.Repeat(`{"a":`, maxJSONCDepth+1)),
+	} {
+		if _, err := standardizeJSONC(doc); !errors.Is(err, errJSONCTooDeep) {
+			t.Errorf("%s: err = %v, want the nesting limit", name, err)
+		}
+	}
+	// Brackets in strings and comments open nothing, and a closed one is closed.
+	flat := `{"a": "` + strings.Repeat("[", maxJSONCDepth+1) + `\"[", /* ` + strings.Repeat("{", maxJSONCDepth+1) + ` */ "b": [` +
+		strings.Repeat("[],", maxJSONCDepth+1) + `0]} // ` + strings.Repeat("[", maxJSONCDepth+1) + "\n"
+	if _, err := standardizeJSONC([]byte(flat)); err != nil {
+		t.Errorf("brackets that do not nest: %v", err)
+	}
+}
+
+// TestSharedJSONCLoaderLimitsNesting covers the same guard on the loader the
+// other agents' JSONC files go through.
+func TestSharedJSONCLoaderLimitsNesting(t *testing.T) {
+	f := newFixture(t, "darwin")
+	path := f.write(f.path("deep.json"), "// not strict JSON\n"+strings.Repeat("[", 700000))
+	var out any
+	if res := loadJSON(path, &out); res != loadUnusable {
+		t.Errorf("loadJSON = %v, want an unusable file", res)
 	}
 }

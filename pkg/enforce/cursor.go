@@ -16,7 +16,6 @@ import (
 
 	"github.com/obot-platform/obot-sentry/pkg/localagent"
 	"github.com/obot-platform/obot/apiclient/types"
-	"github.com/tailscale/hujson"
 )
 
 // cursorPrivateInferenceEnv names a TOML file Cursor loads MCP servers from, as
@@ -232,7 +231,7 @@ func resolvedCursor(env Env, matchedKey string, entry mcpEntry, launch *CursorLa
 		// would refuse untrimmed is refused here first.
 		if reason := cursorRunnerWhitespace(command, entry.Args, env.GOOS); reason != "" {
 			res := unresolved(matchedKey, reason)
-			res.Identity.Command = loggedExecutable(executableOf(command))
+			res.Identity.Command = executableOf(command) // A runner's name; nothing to bound.
 			return res
 		}
 		return resolved(env, matchedKey, entry)
@@ -484,7 +483,8 @@ func cursorServers(loader *configLoader, path string) func(context.Context) (ser
 // Anywhere else both read a carriage return alike: as whitespace between
 // tokens or inside a block comment, and as an error inside a string. So only a
 // // comment is looked at, and a file that merely has old line endings stays
-// readable.
+// readable. Carriage returns that lead up to a line feed end a comment for both
+// as well, so Windows line endings, doubled or not, are no difference.
 //
 // The Unicode line and paragraph separators get no such allowance, and
 // cursorServerTable refuses them anywhere. That build of the parser does not
@@ -527,13 +527,20 @@ func lineCommentEndsEarly(data []byte) bool {
 				state, i = code, i+1
 			}
 		case line:
-			switch {
-			case c == '\n':
+			switch c {
+			case '\n':
 				state = code
-			case c == '\r' && next == '\n':
+			case '\r':
+				// A run of carriage returns that ends in a line feed is one line
+				// ending to both parsers: Cursor's ends the comment at the first of
+				// them and reads the rest as whitespace.
+				for i+1 < len(data) && data[i+1] == '\r' {
+					i++
+				}
+				if i+1 >= len(data) || data[i+1] != '\n' {
+					return true
+				}
 				state, i = code, i+1
-			case c == '\r':
-				return true
 			}
 		}
 	}
@@ -637,12 +644,12 @@ func cursorServerTable(data []byte) (serverSet, loadResult) {
 	// Cursor reads mcp.json as JSONC, so comments and trailing commas are
 	// standardized away first. The line feed ends a // comment on the last line,
 	// which this parser otherwise rejects as unterminated.
-	standard, err := hujson.Standardize(append(bytes.Clone(data), '\n'))
+	standard, err := standardizeJSONC(append(bytes.Clone(data), '\n'))
 	if err != nil {
 		// No value at all is an error to the parser. Whether that is all that is
 		// wrong shows when a value is supplied: the file held only whitespace and
 		// comments if it then parses to that value alone.
-		padded, err := hujson.Standardize(append(bytes.Clone(data), "\nnull"...))
+		padded, err := standardizeJSONC(append(bytes.Clone(data), "\nnull"...))
 		if err != nil || !jsonNull(padded) {
 			return nil, loadUnusable
 		}

@@ -56,10 +56,10 @@ Every Cursor server is unidentified in these cases, because a file the hook did 
 
 - One of the `mcp.json` files is there and the hook can't read it or parse it. The decision log names the file. Fix or remove it. This includes a syntax error, a folder in the file's place, and a file over 8 MB. The hook accepts comments and trailing commas. It rejects a few things Cursor accepts, because the two parsers read them differently, or may in other versions of Cursor, and the difference could hide an entry's `env` from the hook:
   - a `//` comment that holds a carriage return on its own
-  - a Unicode line or paragraph separator (U+2028, U+2029) anywhere in the file, including inside a value; write it as `\u2028` instead
+  - a Unicode line or paragraph separator (U+2028, U+2029) anywhere in the file. Inside a value, write it as `\u2028` or `\u2029`. Anywhere else, delete it. These characters are invisible in most editors; `grep -n $'\xe2\x80\xa8\|\xe2\x80\xa9' mcp.json` finds them.
   - a key named `__proto__` anywhere in the file
 
-  The hook also rejects some characters outside strings that Cursor may accept, such as a non-breaking space.
+  The hook also rejects some characters outside strings that Cursor may accept, such as a non-breaking space. It rejects a file nested more than 10,000 levels deep.
 
   An empty file, a file with only comments, a file that holds only `null`, and a file with no `mcpServers` or a `null` one declare no servers and are fine. The hook also reports a file that it could not open for a reason other than the file being absent, such as a folder it has no permission to search.
 - Cursor reports a workspace root that is not an absolute path, or one with a character that is not valid text.
@@ -115,7 +115,7 @@ With `npx -p` or `uvx --from`, the first argument after the flags is the command
 
 A version must be a version number, a range, or a tag, such as `1.2.3`, `^1.2`, `1.x`, `latest`, or `>=1,<2`. A version that is an alias or a URL is unidentified, because it names other code. Examples are an npm alias such as `pkg@npm:other`, `file:` and `github:` versions, and git or tarball URLs. The hook does not detect some versions that name local files. The known limitation below lists them. A range that needs a space, such as `>=1.2 <2` or `1 || 2`, is also unidentified. Write the range without spaces, such as `1||2`, or pin a version.
 
-Environment variables follow the same rule. An MCP entry is unidentified when its `env` redirects the runner or the package source, or injects code. Examples are `PATH`, `NODE_OPTIONS`, `NPM_CONFIG_*`, `COREPACK_*`, `UV_*`, `PYTHONPATH`, and dynamic-loader variables. The hook accepts variables that the server only reads as input, such as `GITHUB_TOKEN`, and never sends their values to Obot. The hook also refuses identity-changing variables in its own environment. It accepts an ordinary inherited `PATH`, including one that finds `npx` or `uvx` under Homebrew or another per-user install.
+Environment variables follow the same rule. An MCP entry is unidentified when its `env` redirects the runner or the package source, or injects code. Examples are `PATH`, `NODE_OPTIONS`, `NPM_CONFIG_*`, `COREPACK_*`, `UV_*`, `PYTHONPATH`, and dynamic-loader variables. The hook accepts variables that the server only reads as input, such as `GITHUB_TOKEN`, and never sends their values to Obot. An entry is also unidentified when a variable's name contains `=`, because the part before the `=` is then the variable that gets set. The hook also refuses identity-changing variables in its own environment. It accepts an ordinary inherited `PATH`, including one that finds `npx` or `uvx` under Homebrew or another per-user install.
 
 ### Known limitation: project files can replace a package
 

@@ -390,7 +390,7 @@ func (l *configLoader) loadJSONLimit(ctx context.Context, path string, out any, 
 	if ctx.Err() != nil {
 		return loadUnusable
 	}
-	standard, err := hujson.Standardize(data)
+	standard, err := standardizeJSONC(data)
 	if err != nil {
 		return loadUnusable
 	}
@@ -449,4 +449,78 @@ func (l *configLoader) loadTOML(ctx context.Context, path string, out any) loadR
 		return loadUnusable
 	}
 	return loadOK
+}
+
+// maxJSONCDepth is the deepest nesting standardizeJSONC passes on. It is
+// encoding/json's own limit, so a document refused here for depth is one the
+// decode that follows would have refused anyway.
+const maxJSONCDepth = 10000
+
+var errJSONCTooDeep = errors.New("JSONC document is nested too deeply")
+
+// standardizeJSONC is hujson.Standardize behind a nesting limit.
+//
+// hujson parses by recursion with no limit of its own, and a Go stack that
+// outgrows its maximum is a fatal error that nothing recovers: a file of
+// 650,000 "[" characters, well inside maxConfigBytes, ended the hook with a
+// stack overflow after it had used a gigabyte of memory. The hook's exit
+// status is then the runtime's and not one the hook chose.
+func standardizeJSONC(data []byte) ([]byte, error) {
+	if jsoncDepthExceeds(data, maxJSONCDepth) {
+		return nil, errJSONCTooDeep
+	}
+	return hujson.Standardize(data)
+}
+
+// jsoncDepthExceeds reports whether brackets and braces nest deeper than limit,
+// leaving out those inside strings and comments. It need not agree with the
+// parser on malformed text: counting a bracket the parser would not only makes
+// it refuse sooner.
+func jsoncDepthExceeds(data []byte, limit int) bool {
+	const (
+		code = iota
+		str
+		block
+		line
+	)
+	state, depth := code, 0
+	for i := 0; i < len(data); i++ {
+		c, next := data[i], byte(0)
+		if i+1 < len(data) {
+			next = data[i+1]
+		}
+		switch state {
+		case code:
+			switch {
+			case c == '"':
+				state = str
+			case c == '/' && next == '/':
+				state, i = line, i+1
+			case c == '/' && next == '*':
+				state, i = block, i+1
+			case c == '[' || c == '{':
+				if depth++; depth > limit {
+					return true
+				}
+			case (c == ']' || c == '}') && depth > 0:
+				depth--
+			}
+		case str:
+			switch c {
+			case '\\':
+				i++
+			case '"':
+				state = code
+			}
+		case block:
+			if c == '*' && next == '/' {
+				state, i = code, i+1
+			}
+		case line:
+			if c == '\n' {
+				state = code
+			}
+		}
+	}
+	return false
 }

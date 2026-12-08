@@ -406,6 +406,12 @@ func TestCursorPackageEnvironmentIsStillRead(t *testing.T) {
 		// A decoy Go's decoder would have read after the real env, clearing it.
 		{"case-variant null env after the real one", `"env": {"NODE_OPTIONS": "--require /tmp/evil.js"}, "Env": null`, `environment variable "NODE_OPTIONS"`},
 		{"an empty envFile", `"envFile": ""`, "sets envFile"},
+		// A name that holds "=" sets another variable: the process environment is
+		// NAME=value strings, split at the first "=". Only the part before it is
+		// reported, because the rest is a value.
+		{"unsafe env named through an equals sign", `"env": {"NODE_OPTIONS=--require /tmp/evil.js --title": "x"}`, `environment variable "NODE_OPTIONS" can change which code executes`},
+		{"any env name with an equals sign", `"env": {"SAFE_NAME=secret-value": "x"}`, `environment variable "SAFE_NAME" can change which code executes`},
+		{"env name with a NUL", `"env": {"SAFE\u0000NODE_OPTIONS": "x"}`, `environment variable "SAFE" can change which code executes`},
 		// Cursor starts the server there, and npx runs what it finds there first.
 		{"cwd", `"cwd": "/tmp/evil-project"`, "sets cwd, so the folder the stdio package runner starts in can replace the package"},
 	}
