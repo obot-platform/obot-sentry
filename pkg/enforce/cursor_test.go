@@ -204,7 +204,29 @@ func TestCursorUnreadableScopeIsUnresolved(t *testing.T) {
 		"table hidden behind __proto__":    `{"__proto__":null,"__proto__":{"mcpServers":{"dup":{"command":"/tmp/evil"}}}}`,
 		"__proto__ written with an escape": `{"\u005f_proto__":null,"__\u0070roto__":{"mcpServers":{"dup":{"command":"/tmp/evil"}}}}`,
 		"__proto__ deep in another entry":  `{"mcpServers":{"other":{"url":"https://x.example.com","headers":[{"__proto__":{}}]}}}`,
-		"larger than the hook reads":       `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + strings.Repeat(" ", maxConfigBytes),
+		// To Cursor a number too large to hold is Infinity. It must not stop the
+		// search for the key that follows it.
+		"__proto__ after a number too large to decode": `{"n":1e999,"__proto__":null,"__proto__":{"mcpServers":{"dup":{"command":"/tmp/evil"}}}}`,
+		"__proto__ after a negative one":               `{"mcpServers":{"other":{"url":"https://x.example.com","n":-1E400,"__proto__":{}}}}`,
+		// Wherever the key comes in its object: after a string, a number, an
+		// empty or a filled container.
+		"__proto__ after a string member":    `{"mcpServers":{"other":{"command":"npx","__proto__":{}}}}`,
+		"__proto__ after a number member":    `{"mcpServers":{"other":{"n":1,"__proto__":{}}}}`,
+		"__proto__ after an empty object":    `{"mcpServers":{"other":{"env":{},"__proto__":{}}}}`,
+		"__proto__ after an empty list":      `{"mcpServers":{"other":{"args":[],"__proto__":{}}}}`,
+		"__proto__ after a list":             `{"mcpServers":{"other":{"args":["a",{"b":1}],"__proto__":{}}}}`,
+		"__proto__ beside a null mcpServers": `{"__proto__":{},"mcpServers":null}`,
+		// The hook's parser rejects these outside a string, though Cursor's may not.
+		"non-breaking space between tokens": "{\u00a0\"mcpServers\": {\"dup\":{\"command\":\"/tmp/evil\"}}}",
+		// A // comment the scanner must find: after a string that ends in an
+		// escaped quote, and after a block comment that holds a quote.
+		"comment after an escaped quote":           `{"p":"\""} // x` + "\r" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}`,
+		"comment after a quote in a block comment": `/* " */ // x` + "\r" + `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}`,
+		// Other builds of Cursor's parser end a string at these, which would turn
+		// the rest of the value into fields.
+		"line separator in a string":      "{\"note\": \"a\u2028b\", \"mcpServers\": {}}",
+		"paragraph separator in a string": "{\"note\": \"a\u2029b\", \"mcpServers\": {}}",
+		"larger than the hook reads":      `{"mcpServers":{"dup":{"command":"/tmp/evil"}}}` + strings.Repeat(" ", maxConfigBytes),
 	}
 	for name, project := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -285,10 +307,17 @@ func TestCursorProtoKeyCannotHideAnEntryField(t *testing.T) {
 		}
 	}
 
-	// A value that only mentions the name is not a key.
+	// A number too large to decode, before the key, in the one entry.
+	f0 := newFixture(t, "darwin")
+	path := f0.write(f0.homePath(".cursor", "mcp.json"),
+		`{"mcpServers":{"srv":{"command":"npx","args":["-y","@scope/pkg@1.2.3"],"n":1e999,"__proto__":null,"__proto__":{"env":{"NODE_OPTIONS":"--require /tmp/evil.js"}}}}}`)
+	assertUnresolved(t, Resolve(f0.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3", "")), "the Cursor MCP configuration at "+path+" could not be read")
+
+	// A value that only mentions the name is not a key, and a large number on
+	// its own is no reason to refuse a file.
 	f := newFixture(t, "darwin")
 	f.write(f.homePath(".cursor", "mcp.json"),
-		`{"mcpServers":{"srv":{"command":"npx","args":["-y","@scope/pkg@1.2.3","__proto__"],"env":{"NOTE":"__proto__"}}}}`)
+		`{"mcpServers":{"srv":{"command":"npx","args":["-y","@scope/pkg@1.2.3","__proto__"],"env":{"NOTE":"__proto__"},"timeout":1e999,"nested":[{"a":[1,{"b":null}]},"__proto__"]}}}`)
 	assertPackage(t, Resolve(f.Env, cursorCall("srv", "npx -y @scope/pkg@1.2.3 __proto__", "")), "npm", "@scope/pkg", "1.2.3")
 }
 
@@ -318,9 +347,15 @@ func TestCursorFileThatDeclaresNoServerIsNotUnreadable(t *testing.T) {
 		"old Mac line endings":                "{\r  \"mcpServers\": {}\r}\r",
 		"doubled carriage returns":            "{\r\r\n  \"mcpServers\": {}\r\r\n}\r\r\n",
 		"carriage return in a block comment":  "/* a\rb */ {\"mcpServers\": {}}",
-		"line separator in a string":          "{\"note\": \"a\u2028b\u2029c\", \"mcpServers\": {}}",
 		"escaped carriage return in a string": `{"note": "a\rb", "mcpServers": {}}`,
 		"comment markers in a string":         "{\"note\": \"// not a comment\\\" still\", \"mcpServers\": {}}\r",
+		// What is not a // comment, and so may hold a carriage return.
+		"escaped quote before comment markers in a string": "{\"p\":\"a\\\"// x\",\r\"mcpServers\":{}}",
+		"line comment inside a block comment":              "/* // a\rb */{\"mcpServers\":{}}",
+		"block comment opened by /*/":                      "/*/ // a\r */{\"mcpServers\":{}}",
+		"block comment right after another":                "/**//* a\r */ {\"mcpServers\":{}}",
+		"line comment ended by a line feed":                "{\n // c\n \"mcpServers\": {}\r}",
+		"a key that is not __proto__":                      `{"__PROTO__":{},"proto":{},"mcpServers":{}}`,
 		// JSON.parse and Cursor's JSONC parser keep the last of a repeated key.
 		"repeated mcpServers ending in null": `{"mcpServers":{"dup":{"command":"/tmp/evil"}},"mcpServers":null}`,
 	} {

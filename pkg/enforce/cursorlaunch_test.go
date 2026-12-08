@@ -600,6 +600,20 @@ func TestCursorPayloadThatDoesNotReportTheLaunch(t *testing.T) {
 	}
 }
 
+// TestCursorUnreportedLaunchBoundsTheExecutable covers the executable logged for
+// a payload that does not report the launch. It is the entry's, and bounded like
+// one the payload reports.
+func TestCursorUnreportedLaunchBoundsTheExecutable(t *testing.T) {
+	f := newFixture(t, "darwin")
+	f.write(f.homePath(".cursor", "mcp.json"), `{"mcpServers":{"srv":{"command": "/`+strings.Repeat("a", 3000)+`"}}}`)
+
+	res := Resolve(f.Env, cursorCall("srv", "srv", ""))
+	assertUnresolved(t, res, "Cursor did not report what MCP server")
+	if len(res.Identity.Command) != maxLoggedExecutableBytes {
+		t.Errorf("len(Identity.Command) = %d, want %d", len(res.Identity.Command), maxLoggedExecutableBytes)
+	}
+}
+
 // TestCursorEntryURLIsUsedAsWritten covers a url with whitespace around it.
 // Cursor reports it as written, so neither the report nor the entry is trimmed
 // into agreement with a clean URL, and the payload-free diagnostic reads the

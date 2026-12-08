@@ -474,19 +474,24 @@ func cursorServers(loader *configLoader, path string) func(context.Context) (ser
 }
 
 // lineCommentEndsEarly reports whether a // comment holds a carriage return on
-// its own, or a Unicode line or paragraph separator.
+// its own.
 //
 // Cursor's parser ends a // comment at a lone carriage return, and the hook's
 // only at a line feed, so a comment could hide from the hook an env that Cursor
 // reads, or a whole document (run against the parser in the cursor-agent
-// 2026.12.04 bundle). That build does not end a comment at U+2028 or U+2029,
-// but the parser it is built from does in other builds, and the IDE's was not
-// run, so those are refused with it.
+// 2026.12.04 bundle).
 //
-// Anywhere else the characters are read alike by both: as whitespace between
-// tokens, inside a block comment, or, for the two separators, inside a string.
-// So only a // comment is looked at, and a file that merely has old line
-// endings or a pasted separator in a description stays readable.
+// Anywhere else both read a carriage return alike: as whitespace between
+// tokens or inside a block comment, and as an error inside a string. So only a
+// // comment is looked at, and a file that merely has old line endings stays
+// readable.
+//
+// The Unicode line and paragraph separators get no such allowance, and
+// cursorServerTable refuses them anywhere. That build of the parser does not
+// treat them as line breaks, but the parser it is built from does in other
+// builds, and the IDE's was not run. There a separator ends a comment and also
+// a string, so one inside a string value could expose the rest of the value as
+// fields the hook read as text.
 func lineCommentEndsEarly(data []byte) bool {
 	const (
 		code = iota
@@ -527,7 +532,7 @@ func lineCommentEndsEarly(data []byte) bool {
 				state = code
 			case c == '\r' && next == '\n':
 				state, i = code, i+1
-			case c == '\r', bytes.HasPrefix(data[i:], []byte("\u2028")), bytes.HasPrefix(data[i:], []byte("\u2029")):
+			case c == '\r':
 				return true
 			}
 		}
@@ -536,7 +541,8 @@ func lineCommentEndsEarly(data []byte) bool {
 }
 
 // hasProtoKey reports whether any object in a JSON document has a member named
-// __proto__, however the name is escaped.
+// __proto__, however the name is escaped, or the document could not be walked
+// to its end to find out.
 //
 // Cursor builds its configuration objects by assignment, where that name is
 // not an ordinary key. Written twice, null and then an object, it leaves the
@@ -548,13 +554,20 @@ func lineCommentEndsEarly(data []byte) bool {
 // file that uses it is not read.
 func hasProtoKey(standard []byte) bool {
 	dec := json.NewDecoder(bytes.NewReader(standard))
+	// Numbers are kept as text. Decoded, one too large for a float64 is an error
+	// here and nowhere else: the entries are read as raw JSON, and to Cursor it
+	// is Infinity. The walk would stop there and miss every key after it.
+	dec.UseNumber()
 	// inObject and expectKey track, per open container, whether it is an object
 	// and whether its next string token is a member name.
 	var inObject, expectKey []bool
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return false // Not a document the hook reads at all.
+			// The walk did not reach the end of the document, so it cannot say
+			// the name is absent. io.EOF is not expected: the walk returns when
+			// the root value closes.
+			return true
 		}
 		top := len(inObject) - 1
 		switch v := tok.(type) {
@@ -599,8 +612,8 @@ func pathThroughNonDirectory(path string) bool {
 // maxLoggedExecutableBytes bounds the executable reported for a Cursor call.
 const maxLoggedExecutableBytes = 1024
 
-// loggedExecutable is the part of a command's first word that goes in the
-// decision-log row for a Cursor call whose payload was read. The word is cut at single spaces only, so it can hold
+// loggedExecutable is the part of a command's first word that is reported as
+// the executable of a Cursor server. The word is cut at single spaces only, so it can hold
 // the rest of a command that was separated some other way, arguments and all:
 // it is cut again at any whitespace, and bounded, so that what leaves the device
 // is an executable's name and nothing after it.
@@ -618,7 +631,7 @@ func loggedExecutable(word string) string {
 func cursorServerTable(data []byte) (serverSet, loadResult) {
 	// The file is decoded here by a different parser from Cursor's, so text the
 	// two would read differently is not read at all.
-	if lineCommentEndsEarly(data) {
+	if lineCommentEndsEarly(data) || bytes.ContainsAny(data, "\u2028\u2029") {
 		return nil, loadUnusable
 	}
 	// Cursor reads mcp.json as JSONC, so comments and trailing commas are

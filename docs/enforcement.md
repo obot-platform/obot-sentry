@@ -54,8 +54,9 @@ Cursor reports what it launched by server name, so when two servers share a name
 
 Every Cursor server is unidentified in these cases, because a file the hook did not read might declare the name too:
 
-- One of the `mcp.json` files is there and the hook can't read it or parse it. The decision log names the file. Fix or remove it. This includes a syntax error, a folder in the file's place, and a file over 8 MB. The hook accepts comments and trailing commas. It rejects a few things Cursor accepts, because the two parsers read them differently and the difference could hide an entry's `env` from the hook:
-  - a `//` comment that holds a carriage return on its own, or a Unicode line or paragraph separator (U+2028, U+2029)
+- One of the `mcp.json` files is there and the hook can't read it or parse it. The decision log names the file. Fix or remove it. This includes a syntax error, a folder in the file's place, and a file over 8 MB. The hook accepts comments and trailing commas. It rejects a few things Cursor accepts, because the two parsers read them differently, or may in other versions of Cursor, and the difference could hide an entry's `env` from the hook:
+  - a `//` comment that holds a carriage return on its own
+  - a Unicode line or paragraph separator (U+2028, U+2029) anywhere in the file, including inside a value; write it as `\u2028` instead
   - a key named `__proto__` anywhere in the file
 
   The hook also rejects some characters outside strings that Cursor may accept, such as a non-breaking space.
