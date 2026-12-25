@@ -174,6 +174,29 @@ func clients(platform string) []Client {
 			Config: []string{".config/opencode"},
 		},
 		{
+			// OpenWork is a desktop app that runs its own OpenCode engine.
+			// Its public, Cloud and Enterprise builds share one app ID, and
+			// so one user-data directory. ~/.config/openwork is only its
+			// configuration home: an MDM can put desktop-bootstrap.json
+			// there before the app is installed. The databases in it are
+			// written by running the app.
+			//
+			// The engine keeps its history in OpenCode's own data directory,
+			// so a device with only OpenWork can also report opencode.
+			Name: "openwork",
+			Installed: []string{
+				"/Applications/OpenWork.app",
+				"/Applications/OpenWork Cloud.app",
+				"/Applications/OpenWork Enterprise.app",
+				"Applications/OpenWork.app",
+				"Applications/OpenWork Cloud.app",
+				"Applications/OpenWork Enterprise.app",
+				openworkAppDataDir(platform),
+				path.Join(openworkConfigDir(platform), "runtime.sqlite"),
+			},
+			Config: []string{openworkConfigDir(platform)},
+		},
+		{
 			Name: "vscode",
 			Installed: []string{
 				"/Applications/Visual Studio Code.app",
@@ -289,6 +312,28 @@ func cursorAppDataDir(platform string) string {
 	default:
 		return ".config/Cursor"
 	}
+}
+
+// openworkAppDataDir is OpenWork's Electron user-data directory, named
+// for its app ID and written on first run.
+func openworkAppDataDir(platform string) string {
+	switch platform {
+	case "darwin":
+		return "Library/Application Support/com.differentai.openwork"
+	case "windows":
+		return "AppData/Roaming/com.differentai.openwork"
+	default:
+		return ".config/com.differentai.openwork"
+	}
+}
+
+// openworkConfigDir holds OpenWork's settings and its local server's
+// database.
+func openworkConfigDir(platform string) string {
+	if platform == "windows" {
+		return "AppData/Roaming/openwork"
+	}
+	return ".config/openwork"
 }
 
 // gooseDataDir is Goose's state directory, distinct from its config

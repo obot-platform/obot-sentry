@@ -1,6 +1,7 @@
 package scan
 
 import (
+	"encoding/json"
 	"io/fs"
 	"log/slog"
 	"path"
@@ -27,11 +28,57 @@ var opencodePluginExtensions = map[string]bool{
 	".mts": true,
 }
 
-// opencodeConfig is opencode.json's shape: top-level `mcp` map of named
-// entries, plus `plugin` array listing npm package plugin names.
+// opencodeConfig is opencode.json's shape: top-level `mcp` section, plus
+// `plugin` array listing npm package plugin names.
 type opencodeConfig struct {
-	MCP    map[string]opencodeEntry `json:"mcp"`
-	Plugin []string                 `json:"plugin"`
+	MCP    opencodeMCP `json:"mcp"`
+	Plugin []string    `json:"plugin"`
+}
+
+// opencodeMCP is the `mcp` section flattened to named entries. OpenCode 1
+// maps server names to entries directly. OpenCode 2 nests that map under
+// `servers`, next to settings such as `timeout`, and still loads entries
+// in the older position, so one file can hold both.
+type opencodeMCP map[string]opencodeEntry
+
+// UnmarshalJSON decodes each entry on its own, so a setting that isn't a
+// server, or one malformed entry, doesn't hide the rest.
+func (m *opencodeMCP) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		// A section of the wrong type holds no servers. The rest of the
+		// file is still worth reading.
+		return nil
+	}
+	out := opencodeMCP{}
+	for name, value := range raw {
+		var entry opencodeEntry
+		if json.Unmarshal(value, &entry) != nil || entry.Type == "" {
+			continue
+		}
+		// `disabled` belongs to the nested form; here `enabled` decides.
+		entry.Disabled = false
+		out[name] = entry
+	}
+
+	// A `servers` value with its own type is a server of that name in the
+	// older position, already read above.
+	if _, isServer := out["servers"]; !isServer {
+		var nested map[string]json.RawMessage
+		if json.Unmarshal(raw["servers"], &nested) == nil {
+			for name, value := range nested {
+				var entry opencodeEntry
+				if json.Unmarshal(value, &entry) != nil {
+					continue
+				}
+				// OpenCode 2 ignores `enabled` here and starts the server.
+				entry.Enabled = nil
+				out[name] = entry
+			}
+		}
+	}
+	*m = out
+	return nil
 }
 
 // opencodeEntry has OpenCode-specific transport tags ("local"/"remote")
@@ -43,13 +90,14 @@ type opencodeEntry struct {
 	Environment map[string]any `json:"environment"`
 	Headers     map[string]any `json:"headers"`
 	Enabled     *bool          `json:"enabled"`
+	Disabled    bool           `json:"disabled"`
 }
 
 func opencodeEmit(servers map[string]opencodeEntry, configPath, projectPath string) []types.DeviceScanMCPServer {
 	out := make([]types.DeviceScanMCPServer, 0, len(servers))
 	for _, name := range sortedKeys(servers) {
 		e := servers[name]
-		if e.Enabled != nil && !*e.Enabled {
+		if e.Disabled || (e.Enabled != nil && !*e.Enabled) {
 			continue
 		}
 		obs, ok := e.toServer(name, configPath, projectPath)

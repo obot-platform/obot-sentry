@@ -557,9 +557,16 @@ func TestClaudeDesktopRpmPlugin(t *testing.T) {
 // returns the detected client rows.
 func runDetect(t *testing.T, home string) map[string]types.DeviceScanClient {
 	t.Helper()
+	return runDetectPlatform(t, home, runtime.GOOS)
+}
+
+// runDetectPlatform is runDetect against a home laid out for the given
+// platform.
+func runDetectPlatform(t *testing.T, home, platform string) map[string]types.DeviceScanClient {
+	t.Helper()
 	clients := map[string]types.DeviceScanClient{}
 	s := newState(
-		Root{FS: os.DirFS(home), Path: home, Platform: runtime.GOOS, Primary: true},
+		Root{FS: os.DirFS(home), Path: home, Platform: platform, Primary: true},
 		DefaultMaxDepth, map[string]types.DeviceScanFile{}, clients,
 	)
 	detectClients(s)
